@@ -61,4 +61,11 @@
     <string name="empty_chat_messages">No messages yet</string>
     <string name="action_retry">Retry</string>
     <string name="profile_value_copied">Copied</string>
+    <string name="search_in_chat_hint">Search in chat...</string>
+    <string name="action_close_search">Close search</string>
+    <string name="action_clear_search">Clear</string>
+    <string name="action_search_prev">Previous match</string>
+    <string name="action_search_next">Next match</string>
+    <string name="perf_profiling_label">Performance overlay</string>
+    <string name="perf_liquid_glass_label">Liquid Glass (blur)</string>
 </resources>

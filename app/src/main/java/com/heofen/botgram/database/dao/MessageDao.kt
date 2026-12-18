@@ -19,7 +19,14 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC, messageId DESC")
     fun getChatMessagesPaging(chatId: Long): PagingSource<Int, Message>
 
-
+    /** Возвращает сообщения чата с текстом или подписью для Unicode-регистронезависимого поиска. */
+    @Query("""
+        SELECT * FROM messages 
+        WHERE chatId = :chatId 
+          AND (text IS NOT NULL OR caption IS NOT NULL)
+        ORDER BY timestamp DESC, messageId DESC
+    """)
+    suspend fun getSearchableMessages(chatId: Long): List<Message>
     /** Возвращает медиасообщения чата (фото, видео). */
     @Query("SELECT * FROM messages WHERE chatId = :chatId AND type IN ('PHOTO', 'VIDEO', 'ANIMATION') ORDER BY timestamp ASC")
     fun getMediaMessagesForChat(chatId: Long): Flow<List<Message>>
@@ -35,6 +42,14 @@ interface MessageDao {
     /** Ищет конкретное сообщение по составному ключу. */
     @Query("SELECT * FROM messages WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun getMessage(chatId: Long, messageId: Long): Message?
+
+    /** Возвращает все сообщения чата, на которые есть ответы, одним запросом для кеша. */
+    @Query("""
+        SELECT DISTINCT r.* FROM messages r
+        INNER JOIN messages m ON m.chatId = r.chatId AND m.replyMsgId = r.messageId
+        WHERE m.chatId = :chatId
+    """)
+    suspend fun getReplyTargetsForChat(chatId: Long): List<Message>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: Message)

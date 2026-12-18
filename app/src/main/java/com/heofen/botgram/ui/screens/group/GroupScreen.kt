@@ -13,16 +13,23 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,6 +48,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -95,10 +103,76 @@ fun GroupScreen(
     val uiState by viewModel.uiState.collectAsState()
     val users by viewModel.users.collectAsState()
     val sendingMessages by viewModel.sendingMessages.collectAsState()
+    val isSearchActive by viewModel.isSearchActive.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsState()
+    val searchResults by viewModel.searchResults.collectAsState()
+    val currentSearchIndex by viewModel.currentSearchIndex.collectAsState()
     val lazyPagingItems = viewModel.messagesFlow.collectAsLazyPagingItems()
     val listState = rememberLazyListState()
     val showScrollToBottom by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 3 }
+    }
+
+    BackHandler(enabled = isSearchActive) {
+        viewModel.toggleSearch(false)
+    }
+
+    val focusedMessageId = remember(searchResults, currentSearchIndex) {
+        searchResults.getOrNull(currentSearchIndex)?.messageId
+    }
+    var pendingSearchScrollId by remember { mutableStateOf<Long?>(null) }
+
+    fun findMessageItemIndex(
+        snapshot: List<MessageUiModel?>,
+        targetId: Long
+    ): Int = snapshot.indexOfFirst { item ->
+        item is MessageUiModel.MessageItem && (
+            item.message.messageId == targetId ||
+                item.mediaGroupMessages?.any { it.messageId == targetId } == true
+            )
+    }
+
+    LaunchedEffect(focusedMessageId) {
+        pendingSearchScrollId = focusedMessageId
+        val id = focusedMessageId ?: return@LaunchedEffect
+        val snapshot = lazyPagingItems.itemSnapshotList
+        val itemIndex = findMessageItemIndex(snapshot, id)
+        if (itemIndex != -1) {
+            pendingSearchScrollId = null
+            listState.animateScrollToItem(sendingMessages.size + itemIndex)
+        } else if (lazyPagingItems.itemCount > 0 && lazyPagingItems.loadState.append !is LoadState.Loading) {
+            val target = searchResults.getOrNull(currentSearchIndex)
+            val oldestLoaded = (snapshot.lastOrNull { it is MessageUiModel.MessageItem } as? MessageUiModel.MessageItem)?.message
+            val isOlder = target != null && oldestLoaded != null && (
+                target.timestamp < oldestLoaded.timestamp ||
+                    (target.timestamp == oldestLoaded.timestamp && target.messageId < oldestLoaded.messageId)
+                )
+            if (isOlder) {
+                listState.animateScrollToItem(sendingMessages.size + snapshot.size - 1)
+            }
+        }
+    }
+
+    LaunchedEffect(lazyPagingItems.itemCount, lazyPagingItems.loadState.append) {
+        val id = pendingSearchScrollId ?: return@LaunchedEffect
+        val snapshot = lazyPagingItems.itemSnapshotList
+        val itemIndex = findMessageItemIndex(snapshot, id)
+        if (itemIndex != -1) {
+            pendingSearchScrollId = null
+            listState.animateScrollToItem(sendingMessages.size + itemIndex)
+        } else if (lazyPagingItems.itemCount > 0 && lazyPagingItems.loadState.append !is LoadState.Loading) {
+            val target = searchResults.getOrNull(currentSearchIndex)
+            val oldestLoaded = (snapshot.lastOrNull { it is MessageUiModel.MessageItem } as? MessageUiModel.MessageItem)?.message
+            val isOlder = target != null && oldestLoaded != null && (
+                target.timestamp < oldestLoaded.timestamp ||
+                    (target.timestamp == oldestLoaded.timestamp && target.messageId < oldestLoaded.messageId)
+                )
+            if (isOlder && !lazyPagingItems.loadState.append.endOfPaginationReached) {
+                listState.animateScrollToItem(sendingMessages.size + snapshot.size - 1)
+            } else {
+                pendingSearchScrollId = null
+            }
+        }
     }
     val backdrop = rememberBotgramBackdrop()
     val context = LocalContext.current
@@ -211,6 +285,23 @@ fun GroupScreen(
         val isInitialLoading = (uiState.isLoading || (lazyPagingItems.loadState.refresh is LoadState.Loading && lazyPagingItems.itemCount == 0)) && sendingMessages.isEmpty()
         val isRefreshError = lazyPagingItems.loadState.refresh is LoadState.Error && lazyPagingItems.itemCount == 0 && sendingMessages.isEmpty()
         val composerHeight = with(density) { composerHeightPx.toDp() }
+        val navigationBarPadding = WindowInsets.navigationBars.asPaddingValues()
+        val targetBottomPadding = if (isSearchActive) {
+            navigationBarPadding.calculateBottomPadding() + 8.dp
+        } else {
+            maxOf(
+                70.dp,
+                composerHeight + navigationBarPadding.calculateBottomPadding() + 16.dp
+            )
+        }
+        val animatedBottomPadding by animateDpAsState(
+            targetValue = targetBottomPadding,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "bottomInputPadding"
+        )
 
         if (isInitialLoading) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -237,18 +328,13 @@ fun GroupScreen(
             val layoutDirection = LocalLayoutDirection.current
 
             val statusBarPadding = WindowInsets.statusBars.asPaddingValues()
-            val navigationBarPadding = WindowInsets.navigationBars.asPaddingValues()
             val topContentPadding = statusBarPadding.calculateTopPadding() + 64.dp
-            val bottomInputPadding = maxOf(
-                70.dp,
-                composerHeight + navigationBarPadding.calculateBottomPadding() + 16.dp
-            )
 
             if (lazyPagingItems.loadState.refresh is LoadState.NotLoading && lazyPagingItems.itemCount == 0 && sendingMessages.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = bottomInputPadding),
+                        .padding(bottom = animatedBottomPadding),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -268,7 +354,7 @@ fun GroupScreen(
                 reverseLayout = true,
                 contentPadding = PaddingValues(
                     top = topContentPadding + 8.dp,
-                    bottom = bottomInputPadding + 36.dp,
+                    bottom = animatedBottomPadding + 36.dp,
                     start = statusBarPadding.calculateStartPadding(layoutDirection) + horizontalContentPadding,
                     end = statusBarPadding.calculateEndPadding(layoutDirection) + horizontalContentPadding
                 )
@@ -303,7 +389,9 @@ fun GroupScreen(
                         onAvatarClick = null,
                         onClick = {},
                         onMediaClick = {},
-                        sendStatus = pending.status
+                        sendStatus = pending.status,
+                        highlightQuery = if (isSearchActive) searchQuery.trim().takeIf { it.isNotEmpty() } else null,
+                        isCurrentSearchResult = false
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
@@ -356,14 +444,29 @@ fun GroupScreen(
                             val showSenderName = !isPersonalChat && !message.isOutgoing && clusterPosition != MsgBubbleClusterPosition.Bottom && clusterPosition != MsgBubbleClusterPosition.Middle
                             val itemSpacing = if (isGroupedWithOlder) 2.dp else 12.dp
 
+                            val onReplyAction = remember(message.messageId) {
+                                { viewModel.selectReplyMessage(message) }
+                            }
                             val swipeModifier = replySwipeModifier(
-                                onReply = { viewModel.selectReplyMessage(message) }
+                                onReply = onReplyAction
                             )
                             val sender = (item.sender?.id ?: message.senderId)?.let { users[it] } ?: item.sender
                             val replySender = (item.replySender?.id ?: item.replyToMessage?.senderId)?.let { users[it] } ?: item.replySender
 
-                            val avatarClick = sender?.id?.let { userId ->
-                                { onUserProfileClick(userId) }
+                            val senderId = sender?.id
+                            val avatarClick = remember(senderId, onUserProfileClick) {
+                                senderId?.let { userId -> { onUserProfileClick(userId) } }
+                            }
+                            val onBubbleClick = remember(message.messageId) {
+                                { actionMessage = message }
+                            }
+                            val onSingleMediaClick = remember(message.messageId, onMediaClick) {
+                                { onMediaClick(message.messageId) }
+                            }
+                            val trimmedHighlightQuery = if (isSearchActive) {
+                                searchQuery.trim().takeIf { it.isNotEmpty() }
+                            } else {
+                                null
                             }
 
                             if (item.mediaGroupMessages != null) {
@@ -377,8 +480,10 @@ fun GroupScreen(
                                     showSenderName = showSenderName,
                                     clusterPosition = clusterPosition,
                                     onAvatarClick = avatarClick,
-                                    onClick = { actionMessage = message },
-                                    onMediaClick = onMediaClick
+                                    onClick = onBubbleClick,
+                                    onMediaClick = onMediaClick,
+                                    highlightQuery = trimmedHighlightQuery,
+                                    isCurrentSearchResult = (focusedMessageId != null && item.mediaGroupMessages.any { it.messageId == focusedMessageId })
                                 )
                             } else {
                                 MsgBubble(
@@ -395,9 +500,11 @@ fun GroupScreen(
                                     voicePlaybackState = voicePlaybackState,
                                     videoNotePlaybackState = videoNotePlaybackState,
                                     onAvatarClick = avatarClick,
-                                    onClick = { actionMessage = message },
-                                    onMediaClick = { onMediaClick(message.messageId) },
-                                    sendStatus = item.sendStatus
+                                    onClick = onBubbleClick,
+                                    onMediaClick = onSingleMediaClick,
+                                    sendStatus = item.sendStatus,
+                                    highlightQuery = trimmedHighlightQuery,
+                                    isCurrentSearchResult = (message.messageId == focusedMessageId)
                                 )
                             }
 
@@ -456,15 +563,15 @@ fun GroupScreen(
         }
 
         AnimatedVisibility(
-            visible = showScrollToBottom,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
+            visible = showScrollToBottom && !isSearchActive,
+            enter = fadeIn(animationSpec = tween(150)) + scaleIn(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            exit = fadeOut(animationSpec = tween(150)) + scaleOut(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .imePadding()
                 .navigationBarsPadding()
                 .padding(
-                    bottom = composerHeight + 16.dp,
+                    bottom = animatedBottomPadding + 8.dp,
                     end = horizontalContentPadding + 4.dp
                 )
         ) {
@@ -490,6 +597,14 @@ fun GroupScreen(
             GroupScreenBar(
                 chat = chat,
                 backdrop = backdrop,
+                isSearchActive = isSearchActive,
+                searchQuery = searchQuery,
+                searchResultCount = searchResults.size,
+                currentSearchIndex = currentSearchIndex,
+                onSearchQueryChange = viewModel::onSearchQueryChange,
+                onSearchToggle = viewModel::toggleSearch,
+                onPrevSearchResult = viewModel::prevSearchResult,
+                onNextSearchResult = viewModel::nextSearchResult,
                 onBackClick = onBackClick,
                 onAvatarClick = {
                     onChatProfileClick(chat.id)
@@ -497,7 +612,22 @@ fun GroupScreen(
             )
         }
 
-        Box(
+        AnimatedVisibility(
+            visible = !isSearchActive,
+            enter = fadeIn(animationSpec = tween(200, delayMillis = 60)) + slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialOffsetY = { it }
+            ),
+            exit = fadeOut(animationSpec = tween(150)) + slideOutVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                targetOffsetY = { it }
+            ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .imePadding()
@@ -505,7 +635,11 @@ fun GroupScreen(
                 .padding(bottom = 16.dp, start = horizontalContentPadding, end = horizontalContentPadding)
         ) {
             MessageInput(
-                modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
+                modifier = Modifier.onSizeChanged {
+                    if (it.height > 0 && !isSearchActive) {
+                        composerHeightPx = it.height
+                    }
+                },
                 text = uiState.messageText,
                 backdrop = backdrop,
                 replyMessage = selectedReplyMessage,
@@ -878,35 +1012,31 @@ private fun Cursor.getStringOrNull(columnName: String): String? {
 @Composable
 private fun replySwipeModifier(onReply: () -> Unit): Modifier {
     val density = LocalDensity.current
-    val triggerDistancePx = with(density) { 72.dp.toPx() }
-    val maxOffsetPx = with(density) { 96.dp.toPx() }
-    val offsetX = remember { Animatable(0f) }
-    val coroutineScope = rememberCoroutineScope()
+    val triggerDistancePx = remember(density) { with(density) { 72.dp.toPx() } }
+    val maxOffsetPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val currentOnReply by rememberUpdatedState(onReply)
+    var offsetX by remember { mutableFloatStateOf(0f) }
 
     return Modifier
-        .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-        .pointerInput(onReply) {
+        .graphicsLayer { translationX = offsetX }
+        .pointerInput(Unit) {
             detectHorizontalDragGestures(
                 onHorizontalDrag = { change, dragAmount ->
-                    val nextOffset = (offsetX.value + dragAmount).coerceIn(0f, maxOffsetPx)
-                    change.consume()
-                    coroutineScope.launch {
-                        offsetX.snapTo(nextOffset)
+                    val nextOffset = (offsetX + dragAmount).coerceIn(0f, maxOffsetPx)
+                    if (nextOffset != offsetX) {
+                        offsetX = nextOffset
                     }
+                    change.consume()
                 },
                 onDragEnd = {
-                    val shouldReply = offsetX.value >= triggerDistancePx
-                    coroutineScope.launch {
-                        offsetX.animateTo(0f)
-                    }
+                    val shouldReply = offsetX >= triggerDistancePx
+                    offsetX = 0f
                     if (shouldReply) {
-                        onReply()
+                        currentOnReply()
                     }
                 },
                 onDragCancel = {
-                    coroutineScope.launch {
-                        offsetX.animateTo(0f)
-                    }
+                    offsetX = 0f
                 }
             )
         }

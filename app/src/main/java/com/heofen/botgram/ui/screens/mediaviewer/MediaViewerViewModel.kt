@@ -32,7 +32,7 @@ class MediaViewerViewModel(
     private val _uiState = MutableStateFlow(MediaViewerUiState())
     val uiState: StateFlow<MediaViewerUiState> = _uiState.asStateFlow()
     
-    private val _senders = mutableMapOf<Long, User>()
+    private val _senders = java.util.concurrent.ConcurrentHashMap<Long, User>()
 
     init {
         loadMedia()
@@ -48,7 +48,7 @@ class MediaViewerViewModel(
                         isLoading = false,
                         mediaMessages = messages,
                         initialIndex = initialIndex,
-                        senders = _senders
+                        senders = _senders.toMap()
                     )
                 }
                 

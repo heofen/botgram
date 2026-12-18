@@ -125,7 +125,9 @@ fun MediaMessage(
     showMetaOverlay: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
-    val file = msg.fileLocalPath?.let(::File)
+    val context = LocalContext.current
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val exists = remember(file?.absolutePath) { file.existsOnDisk() }
     val imageAspectRatio = remember(msg.width, msg.height) {
         mediaAspectRatio(msg.width, msg.height)
     }
@@ -137,9 +139,16 @@ fun MediaMessage(
         shape = shape,
         onClick = onClick,
         content = {
-            if (file.existsOnDisk()) {
+            if (exists && file != null) {
+                val request = remember(context, file.absolutePath) {
+                    ImageRequest.Builder(context)
+                        .data(file)
+                        .size(1080, 1080)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = file,
+                    model = request,
                     contentDescription = label,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -890,13 +899,14 @@ private fun CenteredVideoPlayButton(
     }
 }
 
-/** Проигрывает GIF-анимацию через Coil. */
-@Composable
-private fun AnimatedGifContent(file: File) {
-    val context = LocalContext.current
-    val inspectionMode = LocalInspectionMode.current
-    val imageLoader = remember(context) {
-        ImageLoader.Builder(context)
+@Volatile
+private var cachedGifImageLoader: ImageLoader? = null
+private val gifLoaderLock = Any()
+
+private fun getSharedGifImageLoader(context: Context): ImageLoader {
+    cachedGifImageLoader?.let { return it }
+    return synchronized(gifLoaderLock) {
+        cachedGifImageLoader ?: ImageLoader.Builder(context.applicationContext)
             .components {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(ImageDecoderDecoder.Factory())
@@ -905,7 +915,16 @@ private fun AnimatedGifContent(file: File) {
                 }
             }
             .build()
+            .also { cachedGifImageLoader = it }
     }
+}
+
+/** Проигрывает GIF-анимацию через общий ImageLoader Coil. */
+@Composable
+private fun AnimatedGifContent(file: File) {
+    val context = LocalContext.current
+    val inspectionMode = LocalInspectionMode.current
+    val imageLoader = remember(context) { getSharedGifImageLoader(context) }
 
     if (inspectionMode) {
         AsyncImage(
@@ -917,13 +936,18 @@ private fun AnimatedGifContent(file: File) {
         return
     }
 
+    val request = remember(context, file.absolutePath) {
+        ImageRequest.Builder(context)
+            .data(file)
+            .size(540, 540)
+            .allowHardware(false)
+            .crossfade(false)
+            .build()
+    }
+
     Image(
         painter = rememberAsyncImagePainter(
-            model = ImageRequest.Builder(context)
-                .data(file)
-                .allowHardware(false)
-                .crossfade(true)
-                .build(),
+            model = request,
             imageLoader = imageLoader
         ),
         contentDescription = "GIF",
@@ -995,11 +1019,15 @@ private fun InlineVideoContent(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                exoPlayer.setVideoTextureView(this)
             }
         },
         modifier = Modifier.fillMaxSize(),
         update = { textureView ->
-            exoPlayer.setVideoTextureView(textureView)
+            if (textureView.tag !== exoPlayer) {
+                textureView.tag = exoPlayer
+                exoPlayer.setVideoTextureView(textureView)
+            }
         }
     )
 }
@@ -1226,13 +1254,14 @@ fun MediaGroupGrid(
             ) {
                 rowMessages.forEachIndexed { colIdx, msg ->
                     val isLast = rowIdx == rowAssignments.size - 1 && colIdx == rowMessages.size - 1
-                    val file = msg.fileLocalPath?.let(::File)
+                    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+                    val exists = remember(file?.absolutePath) { file.existsOnDisk() }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable(enabled = file.existsOnDisk()) {
+                            .clickable(enabled = exists) {
                                 if (onMediaClick != null) {
                                     onMediaClick(msg.messageId)
                                 } else {
@@ -1244,9 +1273,16 @@ fun MediaGroupGrid(
                                 }
                             }
                     ) {
-                        if (file.existsOnDisk()) {
+                        if (exists && file != null) {
+                            val request = remember(context, file.absolutePath) {
+                                ImageRequest.Builder(context)
+                                    .data(file)
+                                    .size(540, 540)
+                                    .crossfade(false)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = file,
+                                model = request,
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop

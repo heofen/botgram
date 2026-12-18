@@ -1,11 +1,20 @@
 package com.heofen.botgram.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.heofen.botgram.ui.components.PerformanceOverlay
+import com.heofen.botgram.utils.PerfProfilerState
 import com.heofen.botgram.ui.screens.chatlist.ChatListScreen
 import com.heofen.botgram.ui.screens.chatlist.ChatListViewModel
 import com.heofen.botgram.ui.screens.group.GroupScreen
@@ -22,11 +31,17 @@ import org.koin.core.parameter.parametersOf
 @Composable
 fun BotgramNavHost(onLogOut: () -> Unit) {
     val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    LaunchedEffect(backStackEntry?.destination?.route) {
+        val route = backStackEntry?.destination?.route ?: "chat_list"
+        PerfProfilerState.currentScreen = route.substringBefore('/')
+    }
 
-    NavHost(
-        navController = navController,
-        startDestination = "chat_list"
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = "chat_list"
+        ) {
         composable("chat_list") {
             val viewModel: ChatListViewModel = koinViewModel()
 
@@ -112,5 +127,10 @@ fun BotgramNavHost(onLogOut: () -> Unit) {
                 onBackClick = { navController.popBackStack() }
             )
         }
+        }
+
+        PerformanceOverlay(
+            modifier = Modifier.align(Alignment.TopEnd)
+        )
     }
 }

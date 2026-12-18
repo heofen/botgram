@@ -95,6 +95,8 @@ class GetUpdates : Service() {
                         activeSession.gateway.collectUpdates { update ->
                             handleUpdate(update)
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("GetUpdates", "Bot crashed: ${e.message}. Restart from 5 sec...")
                         delay(5000)

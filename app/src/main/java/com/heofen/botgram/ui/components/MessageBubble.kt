@@ -1,5 +1,8 @@
 package com.heofen.botgram.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,25 +25,29 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,7 +172,9 @@ fun MsgBubble(
     onAvatarClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     onMediaClick: (() -> Unit)? = null,
-    sendStatus: SendStatus? = null
+    sendStatus: SendStatus? = null,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false
 ) {
     val isMediaBubble = msg.type.isRichMediaBubble()
     val isVisualMediaBubble = msg.type.isVisualMediaBubble()
@@ -182,10 +191,32 @@ fun MsgBubble(
     } else {
         0.dp
     }
-    val containerColor = if (msg.isOutgoing) {
+    val baseContainerColor = if (msg.isOutgoing) {
         MaterialTheme.colorScheme.secondaryContainer
     } else {
         MaterialTheme.colorScheme.primaryContainer
+    }
+    val containerColor = if (highlightQuery != null || isCurrentSearchResult) {
+        val activeTint = lerp(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.tertiary,
+            0.18f
+        )
+        val animated by animateColorAsState(
+            targetValue = if (isCurrentSearchResult) {
+                lerp(baseContainerColor, activeTint, 0.65f)
+            } else {
+                baseContainerColor
+            },
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "containerColor"
+        )
+        animated
+    } else {
+        baseContainerColor
     }
     val contentColor = if (msg.isOutgoing) {
         MaterialTheme.colorScheme.onSecondaryContainer
@@ -263,30 +294,21 @@ fun MsgBubble(
                 modifier = Modifier
                     .clip(bubbleShape)
                     .then(
-                        if (showChrome) {
-                            Modifier
-                                .background(containerColor)
-                                .then(
-                                    if (showBubbleBorder) {
-                                        Modifier.border(
-                                            width = 1.dp,
-                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f),
-                                            shape = bubbleShape
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        } else {
-                            Modifier
-                        }
+                        if (showBubbleBorder) {
+                            Modifier.border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                shape = bubbleShape
+                            )
+                        } else Modifier
+                    )
+                    .background(
+                        color = if (showChrome) containerColor else Color.Transparent,
+                        shape = bubbleShape
                     )
                     .then(
-                        if (onClick != null) {
-                            Modifier.clickable(onClick = onClick)
-                        } else {
-                            Modifier
-                        }
+                        if (onClick != null) Modifier.clickable(onClick = onClick)
+                        else Modifier
                     )
             ) {
                 MessageBubbleContent(
@@ -304,7 +326,9 @@ fun MsgBubble(
                     voicePlaybackState = voicePlaybackState,
                     videoNotePlaybackState = videoNotePlaybackState,
                     sendStatus = sendStatus,
-                    onMediaClick = onMediaClick
+                    onMediaClick = onMediaClick,
+                    highlightQuery = highlightQuery,
+                    isCurrentSearchResult = isCurrentSearchResult
                 )
             }
         }
@@ -323,16 +347,40 @@ fun MediaGroupBubble(
     clusterPosition: MsgBubbleClusterPosition = MsgBubbleClusterPosition.Single,
     onAvatarClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
-    onMediaClick: ((Long) -> Unit)? = null
+    onMediaClick: ((Long) -> Unit)? = null,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false
 ) {
     val lastMsg = messages.last()
     val isOutgoing = lastMsg.isOutgoing
     val caption = messages.firstNotNullOfOrNull { it.caption?.ifBlank { null } }
     val hasCaption = !caption.isNullOrBlank()
-    val containerColor = if (isOutgoing) {
+    val baseContainerColor = if (isOutgoing) {
         MaterialTheme.colorScheme.secondaryContainer
     } else {
         MaterialTheme.colorScheme.primaryContainer
+    }
+    val containerColor = if (highlightQuery != null || isCurrentSearchResult) {
+        val activeTint = lerp(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.tertiary,
+            0.18f
+        )
+        val animated by animateColorAsState(
+            targetValue = if (isCurrentSearchResult) {
+                lerp(baseContainerColor, activeTint, 0.65f)
+            } else {
+                baseContainerColor
+            },
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "mediaGroupContainerColor"
+        )
+        animated
+    } else {
+        baseContainerColor
     }
     val contentColor = if (isOutgoing) {
         MaterialTheme.colorScheme.onSecondaryContainer
@@ -405,7 +453,9 @@ fun MediaGroupBubble(
                             msg = lastMsg,
                             text = caption.orEmpty(),
                             textColor = contentColor,
-                            metaColor = metaColor
+                            metaColor = metaColor,
+                            highlightQuery = highlightQuery,
+                            isCurrentSearchResult = isCurrentSearchResult
                         )
                     } else {
                         MediaMetaFooter(
@@ -458,7 +508,9 @@ private fun MessageBubbleContent(
     voicePlaybackState: VoiceMessagePlaybackState?,
     videoNotePlaybackState: VideoNotePlaybackState?,
     sendStatus: SendStatus? = null,
-    onMediaClick: (() -> Unit)? = null
+    onMediaClick: (() -> Unit)? = null,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false
 ) {
     val replyPadding = Modifier.padding(
         start = if (showChrome) 12.dp else 4.dp,
@@ -490,7 +542,9 @@ private fun MessageBubbleContent(
                     voicePlaybackState = voicePlaybackState,
                     videoNotePlaybackState = videoNotePlaybackState,
                     sendStatus = sendStatus,
-                    onMediaClick = onMediaClick
+                    onMediaClick = onMediaClick,
+                    highlightQuery = highlightQuery,
+                    isCurrentSearchResult = isCurrentSearchResult
                 )
             }
         )
@@ -508,7 +562,9 @@ private fun MessageBubbleContent(
             voicePlaybackState = voicePlaybackState,
             videoNotePlaybackState = videoNotePlaybackState,
             sendStatus = sendStatus,
-            onMediaClick = onMediaClick
+            onMediaClick = onMediaClick,
+            highlightQuery = highlightQuery,
+            isCurrentSearchResult = isCurrentSearchResult
         )
     }
 }
@@ -561,7 +617,9 @@ private fun BubbleBodyContent(
     voicePlaybackState: VoiceMessagePlaybackState?,
     videoNotePlaybackState: VideoNotePlaybackState?,
     sendStatus: SendStatus? = null,
-    onMediaClick: (() -> Unit)? = null
+    onMediaClick: (() -> Unit)? = null,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false
 ) {
     val isVisualMediaBubble = msg.type.isVisualMediaBubble()
     val hasCaption = msg.type != MessageType.TEXT && !msg.caption.isNullOrBlank()
@@ -586,6 +644,8 @@ private fun BubbleBodyContent(
                         ),
                         minHeight = 0.dp,
                         sendStatus = sendStatus,
+                        highlightQuery = highlightQuery,
+                        isCurrentSearchResult = isCurrentSearchResult,
                         modifier = Modifier.padding(
                             start = bodyHorizontalPadding,
                             end = bodyHorizontalPadding,
@@ -600,6 +660,8 @@ private fun BubbleBodyContent(
                 showChrome = showChrome,
                 bubbleColor = containerColor,
                 contentColor = contentColor,
+                highlightQuery = highlightQuery,
+                isCurrentSearchResult = isCurrentSearchResult,
                 media = {
                     MediaMessage(
                         msg = msg,
@@ -618,6 +680,8 @@ private fun BubbleBodyContent(
                 showChrome = showChrome,
                 bubbleColor = containerColor,
                 contentColor = contentColor,
+                highlightQuery = highlightQuery,
+                isCurrentSearchResult = isCurrentSearchResult,
                 media = {
                     VideoMessage(
                         msg = msg,
@@ -663,20 +727,6 @@ private fun BubbleBodyContent(
             )
 
             MessageType.LOCATION -> LocationMessage(msg)
-
-            else -> {
-                Text(
-                    text = "Unsupported message type: ${msg.type}",
-                    fontSize = 14.sp,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(
-                        start = bodyHorizontalPadding,
-                        end = bodyHorizontalPadding,
-                        top = bodyTopPadding
-                    )
-                )
-            }
         }
 
         if (!isVisualMediaBubble && msg.type != MessageType.TEXT && hasCaption) {
@@ -688,6 +738,8 @@ private fun BubbleBodyContent(
                     fontSize = 15.sp,
                     lineHeight = 20.sp
                 ),
+                highlightQuery = highlightQuery,
+                isCurrentSearchResult = isCurrentSearchResult,
                 modifier = Modifier.padding(
                     start = bodyHorizontalPadding,
                     end = bodyHorizontalPadding
@@ -726,6 +778,8 @@ private fun VisualMediaBubbleLayout(
     showChrome: Boolean,
     bubbleColor: Color,
     contentColor: Color,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false,
     media: @Composable () -> Unit
 ) {
     val hasCaption = !msg.caption.isNullOrBlank()
@@ -738,7 +792,9 @@ private fun VisualMediaBubbleLayout(
                     msg = msg,
                     text = msg.caption.orEmpty(),
                     textColor = contentColor,
-                    metaColor = visualMediaMetaColor(bubbleColor, contentColor)
+                    metaColor = visualMediaMetaColor(bubbleColor, contentColor),
+                    highlightQuery = highlightQuery,
+                    isCurrentSearchResult = isCurrentSearchResult
                 )
             }
 
@@ -793,24 +849,83 @@ private fun MediaMetaFooter(
     }
 }
 
+/** Подсвечивает вхождения поискового запроса в тексте сообщения с использованием Monet цветов. */
+private fun buildHighlightedAnnotatedString(
+    text: String,
+    query: String?,
+    isCurrent: Boolean,
+    defaultColor: Color,
+    activeHighlightBg: Color,
+    activeHighlightFg: Color,
+    inactiveHighlightBg: Color
+): AnnotatedString {
+    if (query.isNullOrBlank() || !text.contains(query, ignoreCase = true)) {
+        return AnnotatedString(text)
+    }
+
+    val highlightBackground = if (isCurrent) activeHighlightBg else inactiveHighlightBg
+    val highlightTextColor = if (isCurrent) activeHighlightFg else defaultColor
+
+    return buildAnnotatedString {
+        var startIndex = 0
+        while (startIndex < text.length) {
+            val matchIndex = text.indexOf(query, startIndex, ignoreCase = true)
+            if (matchIndex == -1) {
+                append(text.substring(startIndex))
+                break
+            }
+            if (matchIndex > startIndex) {
+                append(text.substring(startIndex, matchIndex))
+            }
+            val matchEnd = (matchIndex + query.length).coerceAtMost(text.length)
+            if (matchEnd <= matchIndex) break
+            withStyle(
+                SpanStyle(
+                    background = highlightBackground,
+                    color = highlightTextColor,
+                    fontWeight = FontWeight.SemiBold
+                )
+            ) {
+                append(text.substring(matchIndex, matchEnd))
+            }
+            startIndex = matchEnd
+        }
+    }
+}
+
 @Composable
 private fun CaptionTextBlock(
     text: String,
     textStyle: TextStyle,
     textColor: Color,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    SelectionContainer {
-        Text(
+    val activeHighlightBg = MaterialTheme.colorScheme.primary
+    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
+    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+
+    val annotatedText = remember(text, highlightQuery, isCurrentSearchResult, textColor, activeHighlightBg, activeHighlightFg, inactiveHighlightBg) {
+        buildHighlightedAnnotatedString(
             text = text,
-            style = textStyle,
-            color = textColor,
-            modifier = modifier.padding(
-                end = MsgBubbleTokens.TimestampReservedWidth,
-                bottom = MsgBubbleTokens.TimestampReservedHeight
-            )
+            query = highlightQuery,
+            isCurrent = isCurrentSearchResult,
+            defaultColor = textColor,
+            activeHighlightBg = activeHighlightBg,
+            activeHighlightFg = activeHighlightFg,
+            inactiveHighlightBg = inactiveHighlightBg
         )
     }
+    Text(
+        text = annotatedText,
+        style = textStyle,
+        color = textColor,
+        modifier = modifier.padding(
+            end = MsgBubbleTokens.TimestampReservedWidth,
+            bottom = MsgBubbleTokens.TimestampReservedHeight
+        )
+    )
 }
 
 @Composable
@@ -819,8 +934,25 @@ private fun MediaCaptionFooter(
     text: String,
     textColor: Color,
     metaColor: Color,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val activeHighlightBg = MaterialTheme.colorScheme.primary
+    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
+    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+
+    val annotatedText = remember(text, highlightQuery, isCurrentSearchResult, textColor, activeHighlightBg, activeHighlightFg, inactiveHighlightBg) {
+        buildHighlightedAnnotatedString(
+            text = text,
+            query = highlightQuery,
+            isCurrent = isCurrentSearchResult,
+            defaultColor = textColor,
+            activeHighlightBg = activeHighlightBg,
+            activeHighlightFg = activeHighlightFg,
+            inactiveHighlightBg = inactiveHighlightBg
+        )
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -831,22 +963,20 @@ private fun MediaCaptionFooter(
                 top = MsgBubbleTokens.VisualMediaFooterTopPadding
             )
     ) {
-        SelectionContainer {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.sp,
-                    lineHeight = 18.sp
-                ),
-                color = textColor,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        end = MsgBubbleTokens.TimestampReservedWidth,
-                        bottom = MsgBubbleTokens.VisualMediaFooterMetaBottom
-                    )
-            )
-        }
+        Text(
+            text = annotatedText,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.sp,
+                lineHeight = 18.sp
+            ),
+            color = textColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    end = MsgBubbleTokens.TimestampReservedWidth,
+                    bottom = MsgBubbleTokens.VisualMediaFooterMetaBottom
+                )
+        )
         Text(
             text = formatMessageTime(msg.timestamp),
             style = MaterialTheme.typography.labelSmall.copy(
@@ -874,8 +1004,25 @@ private fun MessageTextWithPinnedMeta(
     metaColor: Color,
     minHeight: Dp = 0.dp,
     sendStatus: SendStatus? = null,
+    highlightQuery: String? = null,
+    isCurrentSearchResult: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val activeHighlightBg = MaterialTheme.colorScheme.primary
+    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
+    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+
+    val annotatedText = remember(text, highlightQuery, isCurrentSearchResult, textColor, activeHighlightBg, activeHighlightFg, inactiveHighlightBg) {
+        buildHighlightedAnnotatedString(
+            text = text,
+            query = highlightQuery,
+            isCurrent = isCurrentSearchResult,
+            defaultColor = textColor,
+            activeHighlightBg = activeHighlightBg,
+            activeHighlightFg = activeHighlightFg,
+            inactiveHighlightBg = inactiveHighlightBg
+        )
+    }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val metaLabel = remember(msg.isEdited, msg.timestamp) { buildMessageMetaLabel(msg) }
@@ -905,11 +1052,17 @@ private fun MessageTextWithPinnedMeta(
             max(metaTextLayout.size.height, with(density) { 14.dp.roundToPx() })
         }
         val baseLayout = remember(text, textStyle, availableWidthPx) {
-            textMeasurer.measure(
-                text = AnnotatedString(text),
-                style = textStyle,
-                constraints = Constraints(maxWidth = availableWidthPx)
-            )
+            com.heofen.botgram.utils.PerfLogger.measure(
+                key = "bubble.measure",
+                detail = "base len=${text.length}",
+                logThresholdMs = 2.5f
+            ) {
+                textMeasurer.measure(
+                    text = AnnotatedString(text),
+                    style = textStyle,
+                    constraints = Constraints(maxWidth = availableWidthPx)
+                )
+            }
         }
         val baseLastLineWidthPx = remember(baseLayout) {
             val lastLineIndex = baseLayout.lineCount - 1
@@ -921,12 +1074,22 @@ private fun MessageTextWithPinnedMeta(
                 ceil(baseLastLineWidthPx + inlineMetaReserveWidthPx).toInt()
             )
         }
-        val inlineTextLayout = remember(text, textStyle, inlineBubbleWidthPx) {
-            textMeasurer.measure(
-                text = AnnotatedString(text),
-                style = textStyle,
-                constraints = Constraints(maxWidth = inlineBubbleWidthPx)
-            )
+        val inlineTextLayout = remember(text, textStyle, inlineBubbleWidthPx, baseLayout) {
+            if (inlineBubbleWidthPx == baseLayout.size.width) {
+                baseLayout
+            } else {
+                com.heofen.botgram.utils.PerfLogger.measure(
+                    key = "bubble.measure",
+                    detail = "inline len=${text.length}",
+                    logThresholdMs = 2.5f
+                ) {
+                    textMeasurer.measure(
+                        text = AnnotatedString(text),
+                        style = textStyle,
+                        constraints = Constraints(maxWidth = inlineBubbleWidthPx)
+                    )
+                }
+            }
         }
         val inlineLastLineWidthPx = remember(inlineTextLayout) {
             val lastLineIndex = inlineTextLayout.lineCount - 1
@@ -960,14 +1123,12 @@ private fun MessageTextWithPinnedMeta(
                     .defaultMinSize(minHeight = minHeight)
                     .padding(bottom = inlineBottomInset)
             ) {
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        style = textStyle,
-                        color = textColor,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                Text(
+                    text = annotatedText,
+                    style = textStyle,
+                    color = textColor,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 MessageMetaContent(
                     msg = msg,
                     color = metaColor,
@@ -986,13 +1147,11 @@ private fun MessageTextWithPinnedMeta(
                     .defaultMinSize(minHeight = minHeight)
                     .widthIn(max = maxWidth)
             ) {
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        style = textStyle,
-                        color = textColor
-                    )
-                }
+                Text(
+                    text = annotatedText,
+                    style = textStyle,
+                    color = textColor
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Box(
                     modifier = Modifier
@@ -1243,11 +1402,13 @@ private fun MessageType.isVisualMediaBubble(): Boolean =
         this == MessageType.VIDEO ||
         this == MessageType.ANIMATION
 
+private val MESSAGE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 /** Форматирует время сообщения для UI. */
 private fun formatMessageTime(timestamp: Long): String {
     val instant = Instant.ofEpochMilli(timestamp)
     val dateTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
-    return dateTime.format(DateTimeFormatter.ofPattern("HH:mm"))
+    return MESSAGE_TIME_FORMATTER.format(dateTime)
 }
 
 private fun visualMediaMetaColor(

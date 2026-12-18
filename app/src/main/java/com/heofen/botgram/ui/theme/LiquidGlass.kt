@@ -5,10 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.heofen.botgram.utils.PerfProfilerState
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -59,8 +62,11 @@ fun rememberBotgramMonetBlurBackdrop(): BotgramBackdrop {
     }
 }
 
-fun Modifier.botgramBackdropSource(backdrop: BotgramBackdrop): Modifier =
-    layerBackdrop(backdrop)
+@Composable
+fun Modifier.botgramBackdropSource(backdrop: BotgramBackdrop): Modifier {
+    val glassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
+    return if (glassEnabled) layerBackdrop(backdrop) else this
+}
 
 /** Единый liquid-glass стиль для стеклянных панелей приложения. */
 @Composable
@@ -70,14 +76,16 @@ fun Modifier.botgramLiquidGlass(
     blurRadius: Dp = 1.dp,
     lensEnabled: Boolean = shape is CornerBasedShape
 ): Modifier {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    val glassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
+    if (!glassEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return background(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
             shape = shape
         )
     }
 
     val surface = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)
+    val shouldUseLens = lensEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
     return drawBackdrop(
         backdrop = backdrop,
@@ -85,11 +93,11 @@ fun Modifier.botgramLiquidGlass(
         effects = {
             vibrancy()
             blur(blurRadius.toPx())
-            if (lensEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (shouldUseLens) {
                 lens(
-                    refractionHeight = 16.dp.toPx(),
-                    refractionAmount = 32.dp.toPx(),
-                    depthEffect = true
+                    refractionHeight = 12.dp.toPx(),
+                    refractionAmount = 24.dp.toPx(),
+                    depthEffect = false
                 )
             }
         },
@@ -105,7 +113,8 @@ fun Modifier.botgramProgressiveBlur(
     backdrop: Backdrop,
     blurRadius: Dp = 55.dp
 ): Modifier {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    val glassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
+    if (!glassEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return this.background(
             Brush.verticalGradient(
                 colors = listOf(

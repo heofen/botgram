@@ -23,11 +23,14 @@ import com.heofen.botgram.MessageType
 import com.heofen.botgram.ui.components.MsgBubbleClusterPosition
 import com.heofen.botgram.ui.components.SendStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -38,7 +41,9 @@ import java.time.ZoneId
 import kotlin.math.abs
 
 /** Элемент списка сообщений для UI (сообщение или заголовок с датой). */
+@androidx.compose.runtime.Immutable
 sealed class MessageUiModel {
+    @androidx.compose.runtime.Immutable
     data class MessageItem(
         val message: Message,
         val sender: User?,
@@ -51,6 +56,7 @@ sealed class MessageUiModel {
         val chatId: Long get() = message.chatId
     }
 
+    @androidx.compose.runtime.Immutable
     data class DateHeader(
         val date: LocalDate,
         val timestamp: Long
@@ -60,6 +66,7 @@ sealed class MessageUiModel {
 }
 
 /** Оптимистичное сообщение в процессе отправки или с ошибкой. */
+@androidx.compose.runtime.Immutable
 data class PendingMessageEntry(
     val localId: String,
     val message: Message,
@@ -67,6 +74,7 @@ data class PendingMessageEntry(
 )
 
 /** Состояние экрана переписки. */
+@androidx.compose.runtime.Immutable
 data class GroupUiState(
     val chat: Chat? = null,
     val isLoading: Boolean = true,
@@ -78,6 +86,7 @@ data class GroupUiState(
 )
 
 /** Медиафайл, выбранный пользователем перед отправкой. */
+@androidx.compose.runtime.Immutable
 data class ComposerMediaItem(
     val localPath: String,
     val mimeType: String,
@@ -94,6 +103,11 @@ class GroupViewModel(
 ) : ViewModel() {
     private val mediaLoadRequested = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<Long, Long>>()
     private val userAvatarLoadRequested = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private val replyMessageCache = java.util.concurrent.ConcurrentHashMap<Long, Message>()
+    private val mediaGroupCache = java.util.concurrent.ConcurrentHashMap<String, List<Message>>()
+    private val userCache = java.util.concurrent.ConcurrentHashMap<Long, User>()
+    @Volatile
+    private var repliesPreloaded = false
     private var chatAvatarLoadRequested = false
     private var tempMessageIdCounter = -1L
     private val _sendingMessages = MutableStateFlow<List<PendingMessageEntry>>(emptyList())
@@ -101,6 +115,20 @@ class GroupViewModel(
 
     private val _users = MutableStateFlow<Map<Long, User>>(emptyMap())
     val users: StateFlow<Map<Long, User>> = _users.asStateFlow()
+
+    private val _isSearchActive = MutableStateFlow(false)
+    val isSearchActive: StateFlow<Boolean> = _isSearchActive.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<Message>>(emptyList())
+    val searchResults: StateFlow<List<Message>> = _searchResults.asStateFlow()
+
+    private val _currentSearchIndex = MutableStateFlow(0)
+    val currentSearchIndex: StateFlow<Int> = _currentSearchIndex.asStateFlow()
+
+    private var searchJob: Job? = null
 
     val messagesFlow: Flow<PagingData<MessageUiModel>> = Pager<Int, Message>(
         config = PagingConfig(
@@ -112,54 +140,92 @@ class GroupViewModel(
         pagingSourceFactory = { messageRepository.getChatMessagesPaging(chatId) }
     ).flow
     .map { pagingData: PagingData<Message> ->
-        val mappedData = pagingData.map { message: Message ->
-            val sender = message.senderId?.let { userId ->
-                val cached = _users.value[userId]
-                val user = cached ?: userRepository.getById(userId)
-                if (user != null && cached == null) {
-                    _users.update { it + (userId to user) }
+        if (!repliesPreloaded) {
+            repliesPreloaded = true
+            com.heofen.botgram.utils.PerfLogger.measureSuspend(
+                key = "db.replyPreload",
+                logThresholdMs = 10f
+            ) {
+                messageRepository.getReplyTargetsForChat(chatId).forEach { target ->
+                    replyMessageCache[target.messageId] = target
                 }
-                if (userAvatarLoadRequested.add(userId)) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        userRepository.loadAvatarIfMissing(userId)
-                        val updated = userRepository.getById(userId)
-                        if (updated != null) {
-                            _users.update { it + (userId to updated) }
+            }
+        }
+
+        val mappedData = pagingData.map { message: Message ->
+            replyMessageCache[message.messageId] = message
+            com.heofen.botgram.utils.PerfLogger.measureSuspend(
+                key = "msg.map",
+                detail = "id=${message.messageId} type=${message.type}",
+                logThresholdMs = 8f
+            ) {
+                val sender = message.senderId?.let { userId ->
+                    val cached = userCache[userId] ?: _users.value[userId]
+                    val user = cached ?: com.heofen.botgram.utils.PerfLogger.measureSuspend(
+                        key = "db.user",
+                        logThresholdMs = 5f
+                    ) {
+                        userRepository.getById(userId)?.also { userCache[userId] = it }
+                    }
+                    if (userAvatarLoadRequested.add(userId)) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            userRepository.loadAvatarIfMissing(userId)
+                            val updated = userRepository.getById(userId)
+                            if (updated != null && updated != userCache[userId]) {
+                                userCache[userId] = updated
+                                _users.update { it + (userId to updated) }
+                            }
+                        }
+                    }
+                    user
+                }
+
+                val replyTo = message.replyMsgId?.let { replyId ->
+                    replyMessageCache[replyId] ?: com.heofen.botgram.utils.PerfLogger.measureSuspend(
+                        key = "db.reply",
+                        logThresholdMs = 5f
+                    ) {
+                        messageRepository.getMessage(chatId, replyId)?.also {
+                            replyMessageCache[replyId] = it
                         }
                     }
                 }
-                user
-            }
-
-            val replyTo = message.replyMsgId?.let { messageRepository.getMessage(chatId, it) }
-            val replySender = replyTo?.senderId?.let { userId ->
-                val cached = _users.value[userId]
-                val user = cached ?: userRepository.getById(userId)
-                if (user != null && cached == null) {
-                    _users.update { it + (userId to user) }
+                val replySender = replyTo?.senderId?.let { userId ->
+                    userCache[userId] ?: _users.value[userId] ?: com.heofen.botgram.utils.PerfLogger.measureSuspend(
+                        key = "db.user",
+                        logThresholdMs = 5f
+                    ) {
+                        userRepository.getById(userId)?.also { userCache[userId] = it }
+                    }
                 }
-                user
-            }
 
-            val mediaGroupMessages = message.mediaGroupId?.let { groupId ->
-                val list = messageRepository.getMediaGroupList(groupId)
-                if (list.size > 1) list else null
-            }
-
-            val key = message.chatId to message.messageId
-            if (mediaLoadRequested.add(key)) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    messageRepository.ensureMediaDownloaded(message)
+                val mediaGroupMessages = message.mediaGroupId?.let { groupId ->
+                    val list = mediaGroupCache[groupId] ?: com.heofen.botgram.utils.PerfLogger.measureSuspend(
+                        key = "db.mediaGroup",
+                        logThresholdMs = 5f
+                    ) {
+                        messageRepository.getMediaGroupList(groupId).also {
+                            mediaGroupCache[groupId] = it
+                        }
+                    }
+                    if (list.size > 1) list else null
                 }
-            }
 
-            MessageUiModel.MessageItem(
-                message = message,
-                sender = sender,
-                replyToMessage = replyTo,
-                replySender = replySender,
-                mediaGroupMessages = mediaGroupMessages
-            )
+                val key = message.chatId to message.messageId
+                if (mediaLoadRequested.add(key)) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        messageRepository.ensureMediaDownloaded(message)
+                    }
+                }
+
+                MessageUiModel.MessageItem(
+                    message = message,
+                    sender = sender,
+                    replyToMessage = replyTo,
+                    replySender = replySender,
+                    mediaGroupMessages = mediaGroupMessages
+                )
+            }
         }
 
         val filteredData = mappedData.filter { item ->
@@ -176,7 +242,7 @@ class GroupViewModel(
             if (after == null) {
                 if (before != null) {
                     val date = Instant.ofEpochMilli(before.message.timestamp)
-                        .atZone(ZoneId.systemDefault())
+                        .atZone(SYSTEM_ZONE_ID)
                         .toLocalDate()
                     MessageUiModel.DateHeader(date = date, timestamp = before.message.timestamp)
                 } else {
@@ -187,7 +253,7 @@ class GroupViewModel(
                 val afterDay = messageDayEpochDay(after.message.timestamp)
                 if (beforeDay != afterDay) {
                     val date = Instant.ofEpochMilli(before.message.timestamp)
-                        .atZone(ZoneId.systemDefault())
+                        .atZone(SYSTEM_ZONE_ID)
                         .toLocalDate()
                     MessageUiModel.DateHeader(date = date, timestamp = before.message.timestamp)
                 } else {
@@ -197,7 +263,7 @@ class GroupViewModel(
                 null
             }
         }
-    }.cachedIn(viewModelScope)
+    }.flowOn(Dispatchers.IO).cachedIn(viewModelScope)
 
     private val _uiState = MutableStateFlow(GroupUiState())
     val uiState: StateFlow<GroupUiState> = _uiState.asStateFlow()
@@ -210,6 +276,50 @@ class GroupViewModel(
     /** Обновляет текст в поле ввода сообщения. */
     fun onMessageChange(text: String) {
         _uiState.update { it.copy(messageText = text) }
+    }
+
+    /** Переключает режим поиска по чату. */
+    fun toggleSearch(active: Boolean) {
+        _isSearchActive.value = active
+        if (!active) {
+            _searchQuery.value = ""
+            _searchResults.value = emptyList()
+            _currentSearchIndex.value = 0
+            searchJob?.cancel()
+        }
+    }
+
+    /** Обновляет поисковый запрос и ищет сообщения с задержкой 250мс. */
+    fun onSearchQueryChange(query: String) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            _searchResults.value = emptyList()
+            _currentSearchIndex.value = 0
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(250)
+            val results = messageRepository.searchMessages(chatId, query.trim())
+            _searchResults.value = results
+            _currentSearchIndex.value = 0
+        }
+    }
+
+    /** Переход к предыдущему (более старому) найденному сообщению (вверх по списку). */
+    fun prevSearchResult() {
+        val list = _searchResults.value
+        if (list.isNotEmpty()) {
+            _currentSearchIndex.update { (it + 1) % list.size }
+        }
+    }
+
+    /** Переход к следующему (более новому) найденному сообщению (вниз по списку). */
+    fun nextSearchResult() {
+        val list = _searchResults.value
+        if (list.isNotEmpty()) {
+            _currentSearchIndex.update { if (it - 1 < 0) list.size - 1 else it - 1 }
+        }
     }
 
     fun selectReplyMessage(message: Message) {
@@ -287,7 +397,14 @@ class GroupViewModel(
             isOutgoing = true
         )
 
-        _uiState.update { it.copy(messageText = "", replyToMessageId = null) }
+        _uiState.update {
+            it.copy(
+                messageText = "",
+                replyToMessageId = null,
+                replyMessage = null,
+                replySender = null
+            )
+        }
         _sendingMessages.update { it + PendingMessageEntry(localId, tempMessage, SendStatus.SENDING) }
 
         viewModelScope.launch {
@@ -314,7 +431,15 @@ class GroupViewModel(
     }
 
     private fun sendMediaMessages(caption: String?, mediaItems: List<ComposerMediaItem>, replyToMessageId: Long?) {
-        _uiState.update { it.copy(messageText = "", replyToMessageId = null, pendingMedia = emptyList()) }
+        _uiState.update {
+            it.copy(
+                messageText = "",
+                replyToMessageId = null,
+                replyMessage = null,
+                replySender = null,
+                pendingMedia = emptyList()
+            )
+        }
         viewModelScope.launch {
             try {
                 val sentMessages = messageRepository.sendVisualMediaMessages(
@@ -354,7 +479,9 @@ class GroupViewModel(
                 _uiState.update {
                     it.copy(
                         messageText = "",
-                        replyToMessageId = null
+                        replyToMessageId = null,
+                        replyMessage = null,
+                        replySender = null
                     )
                 }
                 chatRepository.updateLastMessage(
@@ -391,7 +518,9 @@ class GroupViewModel(
                 _uiState.update {
                     it.copy(
                         messageText = "",
-                        replyToMessageId = null
+                        replyToMessageId = null,
+                        replyMessage = null,
+                        replySender = null
                     )
                 }
                 chatRepository.updateLastMessage(
@@ -506,6 +635,8 @@ internal fun shouldClusterMessages(
     return abs(current.timestamp - neighbour.timestamp) <= MESSAGE_CLUSTER_WINDOW_MS
 }
 
+private val SYSTEM_ZONE_ID: ZoneId = ZoneId.systemDefault()
+
 /** Возвращает день сообщения как количество дней с эпохи — дешевле, чем сравнивать LocalDate. */
 internal fun messageDayEpochDay(timestamp: Long): Long =
-    Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+    Instant.ofEpochMilli(timestamp).atZone(SYSTEM_ZONE_ID).toLocalDate().toEpochDay()

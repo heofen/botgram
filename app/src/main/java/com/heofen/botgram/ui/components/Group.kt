@@ -3,9 +3,18 @@ package com.heofen.botgram.ui.components
 import android.graphics.Bitmap
 import android.media.ThumbnailUtils
 import android.util.Size
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,8 +33,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +44,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonColors
@@ -40,15 +53,21 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -434,79 +453,256 @@ private fun ReplyComposerPreview(
     }
 }
 
-/** Верхняя панель переписки с названием чата и кнопкой назад. */
+/** Верхняя панель переписки с названием чата, кнопкой назад и растягивающимся поиском. */
 @Composable
 fun GroupScreenBar(
     chat: Chat,
     backdrop: BotgramBackdrop,
+    isSearchActive: Boolean = false,
+    searchQuery: String = "",
+    searchResultCount: Int = 0,
+    currentSearchIndex: Int = 0,
+    onSearchQueryChange: (String) -> Unit = {},
+    onSearchToggle: (Boolean) -> Unit = {},
+    onPrevSearchResult: () -> Unit = {},
+    onNextSearchResult: () -> Unit = {},
     onBackClick: () -> Unit = {},
     onAvatarClick: () -> Unit = {}
 ) {
     val actionShape = CircleShape
-    val titleShape = RoundedCornerShape(50.dp)
+    val pillShape = RoundedCornerShape(50.dp)
+
+    val sideButtonsAlpha by animateFloatAsState(
+        targetValue = if (isSearchActive) 0f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "sideButtonsAlpha"
+    )
+    val sideButtonsScale by animateFloatAsState(
+        targetValue = if (isSearchActive) 0.6f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "sideButtonsScale"
+    )
+
+    val configuration = LocalConfiguration.current
+    val maxTitleWidth = remember(configuration.screenWidthDp) {
+        (configuration.screenWidthDp.dp - 136.dp).coerceAtLeast(100.dp)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.statusBars)
             .height(64.dp)
+            .padding(horizontal = 16.dp)
     ) {
-        Row(
+        // Центральная пилюля (плавно расширяется от центра на всю ширину и обратно)
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .align(Alignment.Center)
+                .then(
+                    if (isSearchActive) Modifier.fillMaxWidth()
+                    else Modifier.wrapContentWidth()
+                )
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+                .botgramLiquidGlass(backdrop = backdrop, shape = pillShape)
+                .clickable(enabled = !isSearchActive) {
+                    onSearchToggle(true)
+                },
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .botgramLiquidGlass(backdrop = backdrop, shape = actionShape)
-                    .clickable(onClick = onBackClick),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ArrowBackIosNew,
-                    contentDescription = stringResource(R.string.action_back),
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
+            AnimatedContent(
+                targetState = isSearchActive,
+                transitionSpec = {
+                    (fadeIn(animationSpec = tween(220, delayMillis = 40)) togetherWith
+                        fadeOut(animationSpec = tween(120)))
+                },
+                contentAlignment = Alignment.Center,
+                label = "pill_content"
+            ) { searchActive ->
+                if (!searchActive) {
+                    Text(
+                        text = chat.displayTitle(),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                            .widthIn(max = maxTitleWidth)
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Кнопка закрытия поиска
+                        IconButton(
+                            onClick = { onSearchToggle(false) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowBackIosNew,
+                                contentDescription = stringResource(R.string.action_close_search),
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .botgramLiquidGlass(backdrop = backdrop, shape = titleShape)
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = chat.displayTitle(),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
-                    fontSize = 20.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+                        Spacer(modifier = Modifier.width(6.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(actionShape)
-                    .botgramLiquidGlass(backdrop = backdrop, shape = actionShape)
-                    .clickable(onClick = onAvatarClick),
-                contentAlignment = Alignment.Center
-            ) {
-                ChatAvatar(
-                    chat = chat,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(2.dp)
-                )
+                        val focusRequester = remember { FocusRequester() }
+                        LaunchedEffect(Unit) {
+                            kotlinx.coroutines.delay(180)
+                            focusRequester.requestFocus()
+                        }
+
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Start
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.search_in_chat_hint),
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+
+                        if (searchQuery.isNotEmpty()) {
+                            if (searchResultCount > 0) {
+                                Text(
+                                    text = "${currentSearchIndex + 1}/$searchResultCount",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+
+                                IconButton(
+                                    onClick = onPrevSearchResult,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowUp,
+                                        contentDescription = stringResource(R.string.action_search_prev),
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = onNextSearchResult,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = stringResource(R.string.action_search_next),
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "0",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.action_clear_search),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        // Левая кнопка Назад (плавно растворяется и масштабируется на месте)
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .size(40.dp)
+                .graphicsLayer {
+                    alpha = sideButtonsAlpha
+                    scaleX = sideButtonsScale
+                    scaleY = sideButtonsScale
+                }
+                .botgramLiquidGlass(backdrop = backdrop, shape = actionShape)
+                .clickable(enabled = !isSearchActive, onClick = onBackClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.ArrowBackIosNew,
+                contentDescription = stringResource(R.string.action_back),
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        // Правая кнопка Аватарка (плавно растворяется и масштабируется на месте)
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .size(40.dp)
+                .graphicsLayer {
+                    alpha = sideButtonsAlpha
+                    scaleX = sideButtonsScale
+                    scaleY = sideButtonsScale
+                }
+                .clip(actionShape)
+                .botgramLiquidGlass(backdrop = backdrop, shape = actionShape)
+                .clickable(enabled = !isSearchActive, onClick = onAvatarClick),
+            contentAlignment = Alignment.Center
+        ) {
+            ChatAvatar(
+                chat = chat,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(2.dp)
+            )
         }
     }
 }

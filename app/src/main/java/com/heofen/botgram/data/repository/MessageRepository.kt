@@ -10,9 +10,12 @@ import com.heofen.botgram.data.sync.MessageSyncStore
 import com.heofen.botgram.database.dao.MessageDao
 import com.heofen.botgram.database.tables.Message
 import com.heofen.botgram.utils.toDbMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Репозиторий сообщений: отправка, удаление, кеширование файлов и синхронизация. */
@@ -31,6 +34,23 @@ class MessageRepository(
     fun getChatMessagesPaging(chatId: Long): PagingSource<Int, Message> =
         messageDao.getChatMessagesPaging(chatId)
 
+    suspend fun searchMessages(chatId: Long, query: String): List<Message> {
+        val normalizedQuery = query.trim()
+        if (normalizedQuery.isEmpty()) return emptyList()
+        return com.heofen.botgram.utils.PerfLogger.measureSuspend(
+            key = "db.search",
+            detail = "len=${normalizedQuery.length}",
+            logThresholdMs = 10f
+        ) {
+            withContext(Dispatchers.IO) {
+                messageDao.getSearchableMessages(chatId).filter { message ->
+                    message.text?.contains(normalizedQuery, ignoreCase = true) == true ||
+                        message.caption?.contains(normalizedQuery, ignoreCase = true) == true
+                }
+            }
+        }
+    }
+
     fun getMediaMessagesForChat(chatId: Long): Flow<List<Message>> =
         messageDao.getMediaMessagesForChat(chatId)
 
@@ -42,6 +62,9 @@ class MessageRepository(
 
     suspend fun getMessage(chatId: Long, messageId: Long): Message? =
         messageDao.getMessage(chatId, messageId)
+
+    suspend fun getReplyTargetsForChat(chatId: Long): List<Message> =
+        messageDao.getReplyTargetsForChat(chatId)
 
     suspend fun insertMessage(message: Message) =
         messageDao.insert(message)
@@ -99,6 +122,8 @@ class MessageRepository(
                 messageDao.deleteMessage(chatId, messageId)
             }
             deleted
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MessageRepository", "Error deleting message for everyone: ${e.message}", e)
             false
@@ -123,6 +148,8 @@ class MessageRepository(
             messageDao.insert(dbMessage)
             Log.i("MessageRepository", "Message sent: ${sentMessage.messageId}")
             dbMessage
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MessageRepository", "Error sending message: ${e.message}")
             null
@@ -146,6 +173,8 @@ class MessageRepository(
             messageDao.insert(dbMessage)
             Log.i("MessageRepository", "Location sent: ${sentMessage.messageId}")
             dbMessage
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MessageRepository", "Error sending location: ${e.message}", e)
             null
@@ -190,6 +219,8 @@ class MessageRepository(
             messageDao.insert(dbMessage)
             Log.i("MessageRepository", "Visual media sent: ${sentMessage.messageId}")
             dbMessage
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MessageRepository", "Error sending visual media: ${e.message}", e)
             null
@@ -221,6 +252,8 @@ class MessageRepository(
             messageDao.insert(dbMessage)
             Log.i("MessageRepository", "Document sent: ${sentMessage.messageId}")
             dbMessage
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MessageRepository", "Error sending document: ${e.message}", e)
             null
@@ -265,6 +298,8 @@ class MessageRepository(
             messageDao.insertAll(dbMessages)
             Log.i("MessageRepository", "Visual media group sent: ${dbMessages.size}")
             dbMessages
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MessageRepository", "Error sending visual media group: ${e.message}", e)
             emptyList()
@@ -300,6 +335,8 @@ class MessageRepository(
                 if (localPath != null) {
                     updateFilePath(message.chatId, message.messageId, localPath)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MessageRepository", "Media download failed: ${e.message}")
             }
