@@ -8,12 +8,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -28,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +50,7 @@ fun LoginScreen(
     onLoginSuccess: () -> Unit
 ) {
     var token by remember { mutableStateOf("") }
+    var tokenVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
 
@@ -48,7 +59,9 @@ fun LoginScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .imePadding()
+            .verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -68,7 +81,7 @@ fun LoginScreen(
                 text = "Botgram",
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -77,7 +90,7 @@ fun LoginScreen(
                 text = "Enter bot token",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
 
             Spacer(modifier = Modifier.height(32.dp))
@@ -85,10 +98,19 @@ fun LoginScreen(
             OutlinedTextField(
                 value = token,
                 onValueChange = {
-                    token = it.trim()
+                    token = it
                     errorMessage = null
                 },
                 label = { Text("Bot token") },
+                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                        Icon(
+                            imageVector = if (tokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (tokenVisible) "Hide token" else "Show token"
+                        )
+                    }
+                },
                 modifier = Modifier
                     .padding(horizontal = 32.dp)
                     .fillMaxWidth(),
@@ -118,11 +140,16 @@ fun LoginScreen(
 
             Button(
                 onClick = {
+                    val trimmed = token.trim()
+                    if (trimmed.isEmpty()) {
+                        errorMessage = "Enter a valid bot token"
+                        return@Button
+                    }
                     scope.launch {
                         // Проверка токена вынесена наружу, чтобы экран оставался UI-слоем.
                         isLoading = true
                         errorMessage = null
-                        val isValid = onCheckToken(token)
+                        val isValid = onCheckToken(trimmed)
 
                         if (isValid) {
                             onLoginSuccess()
@@ -132,7 +159,7 @@ fun LoginScreen(
                         isLoading = false
                     }
                 },
-                enabled = !isLoading,
+                enabled = !isLoading && token.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth(0.4f)
                     .height(50.dp),

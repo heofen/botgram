@@ -13,10 +13,13 @@ import com.heofen.botgram.utils.toDbMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** Репозиторий сообщений: отправка, удаление, кеширование файлов и синхронизация. */
 class MessageRepository(
@@ -27,6 +30,8 @@ class MessageRepository(
 
     /** Ограничивает число одновременных скачиваний медиа, чтобы не перегружать сеть и диск. */
     private val downloadSemaphore = Semaphore(permits = 3)
+    private val writeMutex = Mutex()
+    private val downloadMutexes = ConcurrentHashMap<String, Mutex>()
 
     fun getChatMessages(chatId: Long): Flow<List<Message>> =
         messageDao.getChatMessages(chatId)
@@ -82,7 +87,9 @@ class MessageRepository(
     ) = messageDao.updateMessage(chatId, messageId, text, caption, isEdited, editedAt)
 
     suspend fun updateFilePath(chatId: Long, messageId: Long, localPath: String) =
-        messageDao.updateFilePath(chatId, messageId, localPath)
+        writeMutex.withLock {
+            messageDao.updateFilePath(chatId, messageId, localPath)
+        }
 
     suspend fun findCachedMedia(fileUniqueId: String): Message? =
         messageDao.findDownloadedByUniqueId(fileUniqueId)
@@ -94,7 +101,7 @@ class MessageRepository(
         message: TelegramIncomingMessage,
         isOutgoing: Boolean,
         readStatus: Boolean
-    ): Message {
+    ): Message = writeMutex.withLock {
         // При повторной синхронизации сохраняем локально важные поля вроде пути к файлу.
         val existing = getMessage(message.chatId, message.messageId)
         val incoming = message.toDbMessage(
@@ -106,7 +113,7 @@ class MessageRepository(
             existing = existing
         )
         messageDao.insert(merged)
-        return merged
+        merged
     }
 
     suspend fun deleteOldMessages(chatId: Long, beforeTimestamp: Long) =
@@ -311,34 +318,37 @@ class MessageRepository(
         val fileUniqueId = message.fileUniqueId ?: return
         val ext = message.fileExtension ?: return
 
-        message.fileLocalPath?.let { path ->
-            if (File(path).exists()) return
-        }
+        val alreadyExists = message.fileLocalPath?.let { path ->
+            withContext(Dispatchers.IO) { File(path).exists() }
+        } == true
+        if (alreadyExists) return
 
-        // Повторно используем уже скачанный файл по `fileUniqueId`, если он есть в кеше другого сообщения.
-        val cached = findCachedMedia(fileUniqueId)
-        cached?.fileLocalPath?.let { cachedPath ->
-            if (File(cachedPath).exists()) {
+        // Сериализуем скачивания по fileUniqueId, чтобы не качать один файл параллельно.
+        val mediaMutex = downloadMutexes.computeIfAbsent(fileUniqueId) { Mutex() }
+        mediaMutex.withLock {
+            val cached = findCachedMedia(fileUniqueId)
+            val cachedPath = cached?.fileLocalPath
+            if (cachedPath != null && withContext(Dispatchers.IO) { File(cachedPath).exists() }) {
                 updateFilePath(message.chatId, message.messageId, cachedPath)
                 return
             }
-        }
 
-        downloadSemaphore.withPermit {
-            try {
-                val localPath = mediaManager.getFile(
-                    fileId = fileId,
-                    fileExtension = ext,
-                    fileUniqueId = fileUniqueId,
-                    isAvatar = false
-                )
-                if (localPath != null) {
-                    updateFilePath(message.chatId, message.messageId, localPath)
+            downloadSemaphore.withPermit {
+                try {
+                    val localPath = mediaManager.getFile(
+                        fileId = fileId,
+                        fileExtension = ext,
+                        fileUniqueId = fileUniqueId,
+                        isAvatar = false
+                    )
+                    if (localPath != null) {
+                        updateFilePath(message.chatId, message.messageId, localPath)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("MessageRepository", "Media download failed: ${e.message}")
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("MessageRepository", "Media download failed: ${e.message}")
             }
         }
     }

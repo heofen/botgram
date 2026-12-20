@@ -76,64 +76,66 @@ fun ChatListScreen(
 
                 HorizontalDivider()
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { PerfProfilerState.setEnabled(!isProfilingEnabled) }
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                if (com.heofen.botgram.BuildConfig.DEBUG) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { PerfProfilerState.setEnabled(!isProfilingEnabled) }
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = stringResource(R.string.perf_profiling_label),
-                            style = MaterialTheme.typography.bodyLarge
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.perf_profiling_label),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                        Switch(
+                            checked = isProfilingEnabled,
+                            onCheckedChange = { PerfProfilerState.setEnabled(it) }
                         )
                     }
-                    Switch(
-                        checked = isProfilingEnabled,
-                        onCheckedChange = { PerfProfilerState.setEnabled(it) }
-                    )
-                }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { PerfProfilerState.setLiquidGlassEnabled(!isLiquidGlassEnabled) }
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { PerfProfilerState.setLiquidGlassEnabled(!isLiquidGlassEnabled) }
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = null,
-                            tint = if (isLiquidGlassEnabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                        Text(
-                            text = stringResource(R.string.perf_liquid_glass_label),
-                            style = MaterialTheme.typography.bodyLarge
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = if (isLiquidGlassEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Text(
+                                text = stringResource(R.string.perf_liquid_glass_label),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                        Switch(
+                            checked = isLiquidGlassEnabled,
+                            onCheckedChange = { PerfProfilerState.setLiquidGlassEnabled(it) }
                         )
                     }
-                    Switch(
-                        checked = isLiquidGlassEnabled,
-                        onCheckedChange = { PerfProfilerState.setLiquidGlassEnabled(it) }
-                    )
                 }
 
                 NavigationDrawerItem(

@@ -2,6 +2,7 @@ package com.heofen.botgram.data.remote.telegramapi
 
 import android.content.Context
 import android.util.Log
+import androidx.core.content.edit
 import com.heofen.botgram.ChatType
 import com.heofen.botgram.MessageType
 import com.heofen.botgram.data.remote.AvatarFetchResult
@@ -16,16 +17,22 @@ import com.heofen.botgram.data.remote.TelegramUser
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import java.io.File
+import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 
-/** HTTP-реализация `TelegramGateway`, основанная on `TelegramBotApiClient`. */
+/** HTTP-реализация `TelegramGateway`, основанная на `TelegramBotApiClient`. */
 class HttpTelegramGateway(
     private val context: Context,
     token: String
 ) : TelegramGateway {
 
     private val apiClient = TelegramBotApiClient(token = token)
-    private var nextUpdateOffset: Long? = null
+    private val syncPrefs = context.applicationContext
+        .getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+    private val offsetKey = "offset_${sha256Hex(token)}"
+    @Volatile
+    private var nextUpdateOffset: Long? = syncPrefs.takeIf { it.contains(offsetKey) }
+        ?.getLong(offsetKey, 0L)
 
     /** Держит long polling цикл и конвертирует DTO Telegram в доменные обновления. */
     override suspend fun collectUpdates(onUpdate: suspend (TelegramUpdate) -> Unit) {
@@ -46,7 +53,9 @@ class HttpTelegramGateway(
                 }
 
                 onUpdate(telegramUpdate)
-                nextUpdateOffset = update.updateId + 1
+                val updatedOffset = update.updateId + 1
+                nextUpdateOffset = updatedOffset
+                syncPrefs.edit { putLong(offsetKey, updatedOffset) }
             }
         }
     }
@@ -152,10 +161,17 @@ class HttpTelegramGateway(
     ): String? {
         return try {
             val folder = if (isAvatar) "avatars" else "media"
-            val filename = "$fileUniqueId.$fileExtension"
-            val file = File(context.cacheDir, "$folder/$filename")
+            val folderDir = File(context.cacheDir, folder).apply { mkdirs() }
+            val safeExtension = sanitizeFileExtension(fileExtension)
+            val safeUniqueId = sanitizeFileSegment(fileUniqueId) ?: return null
+            val filename = "$safeUniqueId.$safeExtension"
+            val file = File(folderDir, filename)
+            val folderCanonical = folderDir.canonicalPath + File.separator
+            if (!file.canonicalPath.startsWith(folderCanonical)) {
+                Log.w("TelegramGateway", "Rejected unsafe download path for $fileUniqueId")
+                return null
+            }
 
-            file.parentFile?.mkdirs()
             if (file.exists() && file.length() > 0) {
                 return file.absolutePath
             }
@@ -257,6 +273,8 @@ class HttpTelegramGateway(
     override suspend fun getChat(chatId: Long): TelegramChat? {
         return try {
             apiClient.getChat(chatId).toTelegramChat()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("TelegramGateway", "Error getting chat info for $chatId", e)
             null
@@ -266,6 +284,8 @@ class HttpTelegramGateway(
     override suspend fun getChatMemberCount(chatId: Long): Int? {
         return try {
             apiClient.getChatMemberCount(chatId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("TelegramGateway", "Error getting chat member count for $chatId", e)
             null
@@ -275,6 +295,8 @@ class HttpTelegramGateway(
     override suspend fun getChatAdministrators(chatId: Long): List<TelegramChatMember>? {
         return try {
             apiClient.getChatAdministrators(chatId).map { it.toTelegramChatMember() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("TelegramGateway", "Error getting chat administrators for $chatId", e)
             null
@@ -284,9 +306,30 @@ class HttpTelegramGateway(
     override fun close() {
         apiClient.close()
     }
+
+    companion object {
+        const val SYNC_PREFS_NAME = "botgram_sync"
+    }
 }
 
 private val telegramUsernameRegex = Regex("^[A-Za-z0-9_]{5,32}$")
+private val safeExtensionRegex = Regex("[^A-Za-z0-9]")
+private val safeSegmentRegex = Regex("[^A-Za-z0-9._-]")
+
+private fun sanitizeFileExtension(raw: String): String {
+    val cleaned = raw.trim().removePrefix(".").replace(safeExtensionRegex, "").lowercase()
+    return cleaned.take(16).ifBlank { "bin" }
+}
+
+private fun sanitizeFileSegment(raw: String): String? {
+    val cleaned = raw.trim().replace(safeSegmentRegex, "_")
+    return cleaned.takeIf { it.isNotBlank() && it != "." && it != ".." && !it.contains("..") }
+}
+
+private fun sha256Hex(value: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { byte -> "%02x".format(byte) }
+}
 
 /** Преобразует DTO участника чата в нормализованную модель. */
 private fun ChatMemberDto.toTelegramChatMember(): TelegramChatMember {

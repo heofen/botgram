@@ -17,7 +17,7 @@ import com.heofen.botgram.database.tables.User
 /** Основная Room-база приложения. */
 @Database(
     entities = [Message::class, Chat::class, User::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -53,6 +53,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Миграция, добавляющая вторичные индексы для ускорения пагинации, поиска reply и кеша медиа. */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_chatId_timestamp_messageId` ON `messages` (`chatId`, `timestamp`, `messageId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_mediaGroupId` ON `messages` (`mediaGroupId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_fileUniqueId` ON `messages` (`fileUniqueId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_chatId_replyMsgId` ON `messages` (`chatId`, `replyMsgId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chats_lastMessageTime` ON `chats` (`lastMessageTime`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_users_avatarFileUniqueId` ON `users` (`avatarFileUniqueId`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -63,7 +75,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "botgram_database"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                 INSTANCE = instance
                 instance

@@ -1,10 +1,14 @@
 package com.heofen.botgram.database.tables
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** Сущность пользователя Telegram, сохранённая локально. */
-@Entity(tableName = "users")
+@Entity(
+    tableName = "users",
+    indices = [Index(value = ["avatarFileUniqueId"])]
+)
 data class User(
     @PrimaryKey
     val id: Long,

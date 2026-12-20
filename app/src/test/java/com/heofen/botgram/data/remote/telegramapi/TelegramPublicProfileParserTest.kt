@@ -68,4 +68,21 @@ class TelegramPublicProfileParserTest {
 
         assertEquals("Build stuff & ship", bio)
     }
+
+    @Test
+    fun extractTelegramProfileBioFromHtml_decodesSupplementaryCodePointEntity() {
+        val html = """
+            <html>
+                <body>
+                    <div class="tgme_page_description" dir="auto">
+                        Hello &#x1F600; &#128640;
+                    </div>
+                </body>
+            </html>
+        """.trimIndent()
+
+        val bio = extractTelegramProfileBioFromHtml(html)
+
+        assertEquals("Hello \uD83D\uDE00 \uD83D\uDE80", bio)
+    }
 }

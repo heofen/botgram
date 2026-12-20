@@ -38,6 +38,10 @@ class NotificationPreferences(context: Context) {
         awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }.distinctUntilChanged()
 
+    fun clearAll() {
+        prefs.edit { clear() }
+    }
+
     companion object {
         private const val KEY_MUTED_CHATS = "muted_chats"
     }

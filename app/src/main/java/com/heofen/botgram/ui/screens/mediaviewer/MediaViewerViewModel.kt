@@ -33,6 +33,8 @@ class MediaViewerViewModel(
     val uiState: StateFlow<MediaViewerUiState> = _uiState.asStateFlow()
     
     private val _senders = java.util.concurrent.ConcurrentHashMap<Long, User>()
+    private val downloadRequested = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private var initialIndexResolved = false
 
     init {
         loadMedia()
@@ -41,20 +43,33 @@ class MediaViewerViewModel(
     private fun loadMedia() {
         viewModelScope.launch {
             messageRepository.getMediaMessagesForChat(chatId).collect { messages ->
-                val initialIndex = messages.indexOfFirst { it.messageId == initialMessageId }.coerceAtLeast(0)
-                
-                _uiState.update { 
+                val resolvedInitialIndex = if (!initialIndexResolved && messages.isNotEmpty()) {
+                    initialIndexResolved = true
+                    messages.indexOfFirst { it.messageId == initialMessageId }.coerceAtLeast(0)
+                } else {
+                    _uiState.value.initialIndex.coerceIn(0, (messages.size - 1).coerceAtLeast(0))
+                }
+
+                _uiState.update {
                     it.copy(
                         isLoading = false,
                         mediaMessages = messages,
-                        initialIndex = initialIndex,
+                        initialIndex = resolvedInitialIndex,
                         senders = _senders.toMap()
                     )
                 }
-                
+
                 // Подгружаем пользователей (отправителей)
                 loadSenders(messages.mapNotNull { it.senderId }.distinct())
             }
+        }
+    }
+
+    /** Инициирует загрузку медиафайла, если он отсутствует в локальном кеше. */
+    fun ensureMediaLoaded(message: Message) {
+        if (!downloadRequested.add(message.messageId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            messageRepository.ensureMediaDownloaded(message)
         }
     }
 

@@ -193,7 +193,7 @@ fun AttachmentSheet(
                                 .weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = AttachmentSheetForeground)
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
                     }
 
@@ -216,7 +216,10 @@ fun AttachmentSheet(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = 126.dp)
                         ) {
-                            items(mediaItems ?: emptyList()) { item ->
+                            items(
+                                items = mediaItems ?: emptyList(),
+                                key = { it.contentUri.toString() }
+                            ) { item ->
                                 AttachmentMediaTile(
                                     item = item,
                                     onClick = { onMediaClick(item) }
@@ -255,7 +258,7 @@ private fun AttachmentPermissionState(
             Text(
                 text = stringResource(R.string.attachment_sheet_media_permission_hint),
                 style = MaterialTheme.typography.bodyLarge,
-                color = AttachmentSheetForeground.copy(alpha = 0.85f)
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
             )
             Button(onClick = onGrantMediaPermissionClick) {
                 Text(text = stringResource(R.string.attachment_sheet_allow_media_access))
@@ -273,7 +276,7 @@ private fun AttachmentEmptyState(modifier: Modifier = Modifier) {
         Text(
             text = stringResource(R.string.attachment_sheet_empty),
             style = MaterialTheme.typography.bodyLarge,
-            color = AttachmentSheetForeground.copy(alpha = 0.7f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -283,7 +286,14 @@ private fun AttachmentMediaTile(
     item: AttachmentGalleryItem,
     onClick: () -> Unit
 ) {
-    val thumbnail = rememberMediaThumbnail(item.contentUri)
+    val context = LocalContext.current
+    val request = remember(context, item.contentUri) {
+        coil.request.ImageRequest.Builder(context)
+            .data(item.contentUri)
+            .size(360, 360)
+            .crossfade(false)
+            .build()
+    }
 
     Box(
         modifier = Modifier
@@ -293,21 +303,12 @@ private fun AttachmentMediaTile(
             .background(Color.Black.copy(alpha = 0.2f))
             .clickable(onClick = onClick)
     ) {
-        if (thumbnail != null) {
-            Image(
-                bitmap = thumbnail.asImageBitmap(),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        } else {
-            AsyncImage(
-                model = item.contentUri,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        }
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
 
         if (item.mimeType.startsWith("video/")) {
             Row(
@@ -334,19 +335,6 @@ private fun AttachmentMediaTile(
             }
         }
     }
-}
-
-@Composable
-private fun rememberMediaThumbnail(uri: Uri, sizePx: Int = 512): Bitmap? {
-    val context = LocalContext.current
-    val thumbnailState = produceState<Bitmap?>(initialValue = null, context, uri, sizePx) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
-            }.getOrNull()
-        }
-    }
-    return thumbnailState.value
 }
 
 @Composable
@@ -462,21 +450,39 @@ private fun queryRecentMedia(
     val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
     val media = mutableListOf<AttachmentGalleryItem>()
 
-    contentResolver.query(
-        MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
-        projection,
-        selection,
-        selectionArgs,
-        sortOrder
-    )?.use { cursor ->
-        val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
-        val mediaTypeIndex = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
-        val mimeTypeIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+    val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val queryArgs = android.os.Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_ADDED))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+        }
+        contentResolver.query(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            projection,
+            queryArgs,
+            null
+        )
+    } else {
+        contentResolver.query(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            projection,
+            selection,
+            selectionArgs,
+            sortOrder
+        )
+    }
 
-        while (cursor.moveToNext() && media.size < limit) {
-            val id = cursor.getLong(idIndex)
-            val mediaType = cursor.getInt(mediaTypeIndex)
-            val mimeType = cursor.getString(mimeTypeIndex) ?: continue
+    cursor?.use { c ->
+        val idIndex = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+        val mediaTypeIndex = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val mimeTypeIndex = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+
+        while (c.moveToNext() && media.size < limit) {
+            val id = c.getLong(idIndex)
+            val mediaType = c.getInt(mediaTypeIndex)
+            val mimeType = c.getString(mimeTypeIndex) ?: continue
             val baseUri = when (mediaType) {
                 MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -547,5 +553,3 @@ private fun Context.canReadVideoMedia(): Boolean {
         }
     }
 }
-
-private val AttachmentSheetForeground = Color(0xFFF6D6CC)

@@ -46,6 +46,7 @@ class GetUpdates : Service() {
     private lateinit var updateProcessor: TelegramUpdateProcessor
     private var session: SessionContainer? = null
     private var pollingJob: Job? = null
+    private var downloadsJob: Job? = null
     private var currentToken: String? = null
 
     @SuppressLint("ForegroundServiceType")
@@ -64,6 +65,8 @@ class GetUpdates : Service() {
         if (currentToken != token) {
             pollingJob?.cancel()
             pollingJob = null
+            downloadsJob?.cancel()
+            downloadsJob = SupervisorJob(serviceScope.coroutineContext[Job])
 
             session = sessionManager.currentSessionForToken(token)
             currentToken = token
@@ -114,7 +117,8 @@ class GetUpdates : Service() {
             val storedMessage = updateProcessor.process(update)
             val isNewMessage = update is TelegramUpdate.NewMessage
             if (storedMessage != null) {
-                serviceScope.launch {
+                val job = downloadsJob ?: serviceScope.coroutineContext[Job]
+                serviceScope.launch(job ?: kotlin.coroutines.EmptyCoroutineContext) {
                     messageRepo.ensureMediaDownloaded(storedMessage)
                 }
                 if (isNewMessage && !storedMessage.isOutgoing) {
@@ -139,8 +143,11 @@ class GetUpdates : Service() {
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Get Updates Service",
-            NotificationManager.IMPORTANCE_DEFAULT
-        )
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(channel)
 
@@ -148,10 +155,20 @@ class GetUpdates : Service() {
             .setContentTitle("Get Updates Service")
             .setContentText("Running...")
             .setSmallIcon(R.drawable.app_ic_foreground)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setShowWhen(false)
             .setSound(null)
             .build()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w("GetUpdates", "Foreground service timeout reached (fgsType=$fgsType). Stopping gracefully.")
+        pollingJob?.cancel()
+        pollingJob = null
+        downloadsJob?.cancel()
+        downloadsJob = null
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -159,6 +176,8 @@ class GetUpdates : Service() {
 
         pollingJob?.cancel()
         pollingJob = null
+        downloadsJob?.cancel()
+        downloadsJob = null
         session = null
         currentToken = null
         serviceScope.cancel()

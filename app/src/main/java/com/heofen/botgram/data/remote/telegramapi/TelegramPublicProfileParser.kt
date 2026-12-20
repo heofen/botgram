@@ -113,17 +113,15 @@ private fun String.decodeHtmlEntities(): String {
 }
 
 private fun decodeNumericEntity(entity: String): String? {
-    return when {
-        entity.startsWith("#x", ignoreCase = true) -> entity.substring(2)
-            .toIntOrNull(radix = 16)
-            ?.toChar()
-            ?.toString()
-
-        entity.startsWith("#") -> entity.substring(1)
-            .toIntOrNull()
-            ?.toChar()
-            ?.toString()
-
+    val codePoint = when {
+        entity.startsWith("#x", ignoreCase = true) -> entity.substring(2).toIntOrNull(radix = 16)
+        entity.startsWith("#") -> entity.substring(1).toIntOrNull()
         else -> null
+    } ?: return null
+
+    return if (Character.isValidCodePoint(codePoint)) {
+        String(Character.toChars(codePoint))
+    } else {
+        null
     }
 }

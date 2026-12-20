@@ -149,6 +149,7 @@ interface ChatDao {
         WHERE c.title LIKE '%' || :query || '%'
             OR c.firstName LIKE '%' || :query || '%'
             OR c.lastName LIKE '%' || :query || '%'
+            OR c.username LIKE '%' || :query || '%'
         ORDER BY c.lastMessageTime DESC
         """
     )

@@ -33,7 +33,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,12 +46,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.heofen.botgram.MessageType
 import com.heofen.botgram.database.tables.Message
-import com.heofen.botgram.database.tables.User
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.coil.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableState
 import me.saket.telephoto.zoomable.zoomable
@@ -63,6 +70,7 @@ fun MediaViewerScreen(
     onBackClick: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var currentPageIndex by remember { mutableIntStateOf(0) }
 
     Scaffold(
         containerColor = Color.Black,
@@ -70,8 +78,11 @@ fun MediaViewerScreen(
             TopAppBar(
                 title = {
                     if (!uiState.isLoading && uiState.mediaMessages.isNotEmpty()) {
-                        val currentIndex = uiState.initialIndex // TODO: sync with pager
-                        // We will sync title based on current pager page later in the UI
+                        Text(
+                            text = "${currentPageIndex + 1} / ${uiState.mediaMessages.size}",
+                            color = Color.White,
+                            fontSize = 16.sp
+                        )
                     }
                 },
                 navigationIcon = {
@@ -111,7 +122,11 @@ fun MediaViewerScreen(
                     initialPage = uiState.initialIndex,
                     pageCount = { uiState.mediaMessages.size }
                 )
-                
+
+                LaunchedEffect(pagerState.currentPage) {
+                    currentPageIndex = pagerState.currentPage
+                }
+
                 val currentMessage = uiState.mediaMessages.getOrNull(pagerState.currentPage)
                 val sender = currentMessage?.senderId?.let { uiState.senders[it] }
 
@@ -120,15 +135,19 @@ fun MediaViewerScreen(
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
                     val message = uiState.mediaMessages[page]
-                    MediaViewerItem(message = message)
+                    MediaViewerItem(
+                        message = message,
+                        isActivePage = pagerState.currentPage == page,
+                        onMissingMedia = { viewModel.ensureMediaLoaded(message) }
+                    )
                 }
 
                 // Overlay Top Header for current message
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.4f))
                         .padding(paddingValues)
+                        .background(Color.Black.copy(alpha = 0.4f))
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Column {
@@ -159,14 +178,27 @@ fun MediaViewerScreen(
 }
 
 @Composable
-fun MediaViewerItem(message: Message) {
-    val file = message.fileLocalPath?.let(::File)
-    
+fun MediaViewerItem(
+    message: Message,
+    isActivePage: Boolean = true,
+    onMissingMedia: () -> Unit = {}
+) {
+    val file = remember(message.fileLocalPath) { message.fileLocalPath?.let(::File) }
+    val fileExists by produceState(initialValue = false, file?.absolutePath) {
+        value = withContext(Dispatchers.IO) { file?.exists() == true }
+    }
+
+    LaunchedEffect(message.messageId, file?.absolutePath, fileExists) {
+        if (!fileExists) {
+            onMissingMedia()
+        }
+    }
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        if (file != null && file.exists()) {
+        if (fileExists && file != null) {
             when (message.type) {
                 MessageType.PHOTO -> {
                     ZoomableAsyncImage(
@@ -179,6 +211,7 @@ fun MediaViewerItem(message: Message) {
                     val zoomableState = rememberZoomableState()
                     ExoPlayerVideoView(
                         file = file,
+                        isActive = isActivePage,
                         modifier = Modifier
                             .fillMaxSize()
                             .zoomable(zoomableState)
@@ -195,18 +228,35 @@ fun MediaViewerItem(message: Message) {
 }
 
 @Composable
-fun ExoPlayerVideoView(file: File, modifier: Modifier = Modifier) {
+fun ExoPlayerVideoView(
+    file: File,
+    isActive: Boolean = true,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val fileUri = remember(file.absolutePath) { Uri.fromFile(file) }
-    
+    var isResumed by remember { mutableStateOf(true) }
+
     val exoPlayer = remember(file.absolutePath) {
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         ExoPlayer.Builder(context.applicationContext).build().apply {
-            val mediaItem = MediaItem.fromUri(fileUri)
-            setMediaItem(mediaItem)
+            setAudioAttributes(audioAttributes, true)
+            setMediaItem(MediaItem.fromUri(fileUri))
             repeatMode = ExoPlayer.REPEAT_MODE_ONE
             prepare()
-            playWhenReady = true
+            playWhenReady = isActive
+        }
+    }
+
+    LaunchedEffect(exoPlayer, isActive, isResumed) {
+        if (isActive && isResumed) {
+            exoPlayer.play()
+        } else {
+            exoPlayer.pause()
         }
     }
 
@@ -214,10 +264,11 @@ fun ExoPlayerVideoView(file: File, modifier: Modifier = Modifier) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
                     exoPlayer.pause()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    exoPlayer.play()
+                    isResumed = true
                 }
                 else -> Unit
             }
@@ -227,7 +278,7 @@ fun ExoPlayerVideoView(file: File, modifier: Modifier = Modifier) {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-    
+
     DisposableEffect(exoPlayer) {
         onDispose {
             exoPlayer.stop()
@@ -235,7 +286,7 @@ fun ExoPlayerVideoView(file: File, modifier: Modifier = Modifier) {
             exoPlayer.release()
         }
     }
-    
+
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {

@@ -11,6 +11,8 @@ import com.heofen.botgram.database.tables.Chat
 import com.heofen.botgram.database.tables.User
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 data class ProfileUiState(
     val chat: Chat? = null,
@@ -50,7 +53,8 @@ class ProfileViewModel(
     private var userBioLoadRequested = false
     private var chatInfoLoadRequested = false
     private var groupDetailsLoadRequested = false
-    private val adminAvatarLoadRequested = mutableSetOf<Long>()
+    private val adminAvatarLoadRequested = ConcurrentHashMap.newKeySet<Long>()
+    private val adminAvatarFlows = ConcurrentHashMap<Long, Flow<String?>>()
 
     private val _uiState = MutableStateFlow(ProfileUiState())
     val uiState: StateFlow<ProfileUiState> = _uiState.asStateFlow()
@@ -127,7 +131,8 @@ class ProfileViewModel(
     }
 
     private fun requestProfileAssets(chat: Chat?, user: User?) {
-        if (chat != null && !chatAvatarLoadRequested) {
+        // Для личных чатов аватар совпадает с аватаром пользователя — не скачиваем его дважды.
+        if (chat != null && chat.type != ChatType.PRIVATE && !chatAvatarLoadRequested) {
             chatAvatarLoadRequested = true
             viewModelScope.launch(Dispatchers.IO) {
                 chatRepository.refreshAvatar(chat.id)
@@ -144,13 +149,17 @@ class ProfileViewModel(
         if (chat != null && chat.type != ChatType.PRIVATE && !groupDetailsLoadRequested) {
             groupDetailsLoadRequested = true
             viewModelScope.launch(Dispatchers.IO) {
-                val count = chatRepository.getChatMemberCount(chat.id)
-                val admins = chatRepository.getChatAdministrators(chat.id)
-                _uiState.update {
-                    it.copy(
-                        membersCount = count,
-                        admins = admins
-                    )
+                coroutineScope {
+                    val countDeferred = async { chatRepository.getChatMemberCount(chat.id) }
+                    val adminsDeferred = async { chatRepository.getChatAdministrators(chat.id) }
+                    val count = countDeferred.await()
+                    val admins = adminsDeferred.await()
+                    _uiState.update {
+                        it.copy(
+                            membersCount = count,
+                            admins = admins
+                        )
+                    }
                 }
             }
         }
@@ -173,12 +182,13 @@ class ProfileViewModel(
     }
 
     fun getAdminAvatar(adminId: Long): Flow<String?> {
-        if (adminId !in adminAvatarLoadRequested) {
-            adminAvatarLoadRequested.add(adminId)
+        if (adminAvatarLoadRequested.add(adminId)) {
             viewModelScope.launch(Dispatchers.IO) {
                 userRepository.loadAvatarIfMissing(adminId)
             }
         }
-        return userRepository.observeById(adminId).map { it?.avatarLocalPath }
+        return adminAvatarFlows.computeIfAbsent(adminId) {
+            userRepository.observeById(adminId).map { it?.avatarLocalPath }
+        }
     }
 }

@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -26,8 +28,12 @@ internal data class VoicePlaybackTarget(
 )
 
 @Stable
-class VoiceMessagePlaybackState(context: Context) {
-    private val player = ExoPlayer.Builder(context.applicationContext).build()
+class VoiceMessagePlaybackState(
+    context: Context,
+    internal var onPlaybackStarting: (() -> Unit)? = null
+) {
+    private val appContext = context.applicationContext
+    private var playerInstance: ExoPlayer? = null
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             this@VoiceMessagePlaybackState.isPlaying = isPlaying
@@ -42,6 +48,18 @@ class VoiceMessagePlaybackState(context: Context) {
                 currentPositionMs = resolvedDurationMs().takeIf { it > 0L } ?: currentPositionMs
             }
         }
+    }
+
+    private fun ensurePlayer(): ExoPlayer {
+        playerInstance?.let { return it }
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        return ExoPlayer.Builder(appContext).build().apply {
+            setAudioAttributes(audioAttributes, true)
+            addListener(listener)
+        }.also { playerInstance = it }
     }
 
     private var activeTarget by mutableStateOf<VoicePlaybackTarget?>(null)
@@ -59,10 +77,6 @@ class VoiceMessagePlaybackState(context: Context) {
     var totalDurationMs by mutableLongStateOf(0L)
         private set
 
-    init {
-        player.addListener(listener)
-    }
-
     fun isActive(message: Message): Boolean =
         activeTarget?.let { target ->
             target.chatId == message.chatId &&
@@ -74,6 +88,7 @@ class VoiceMessagePlaybackState(context: Context) {
         val file = message.fileLocalPath?.let(::File)
         if (file?.exists() != true) return
 
+        val player = ensurePlayer()
         val target = VoicePlaybackTarget(
             chatId = message.chatId,
             messageId = message.messageId,
@@ -81,6 +96,7 @@ class VoiceMessagePlaybackState(context: Context) {
         )
 
         if (activeTarget != target) {
+            onPlaybackStarting?.invoke()
             activeTarget = target
             currentPositionMs = 0L
             totalDurationMs = (message.duration ?: 0L) * 1000L
@@ -100,19 +116,23 @@ class VoiceMessagePlaybackState(context: Context) {
         if (player.isPlaying) {
             player.pause()
         } else {
+            onPlaybackStarting?.invoke()
             player.playWhenReady = true
             player.play()
         }
     }
 
     fun pause() {
-        if (player.isPlaying) {
-            player.pause()
+        playerInstance?.let { player ->
+            if (player.isPlaying) {
+                player.pause()
+            }
         }
     }
 
     fun seekToFraction(message: Message, fraction: Float) {
         if (!isActive(message)) return
+        val player = playerInstance ?: return
 
         val duration = resolvedDurationMs().takeIf { it > 0L } ?: return
         val targetPosition = (duration * fraction.coerceIn(0f, 1f)).roundToLong()
@@ -134,28 +154,39 @@ class VoiceMessagePlaybackState(context: Context) {
         get() = activeTarget != null
 
     fun release() {
-        player.removeListener(listener)
-        player.release()
+        playerInstance?.let { player ->
+            player.removeListener(listener)
+            player.release()
+        }
+        playerInstance = null
+        activeTarget = null
+        isPlaying = false
+        isBuffering = false
     }
 
     internal fun refreshPosition() {
+        val player = playerInstance ?: return
         currentPositionMs = player.currentPosition.coerceAtLeast(0L)
         totalDurationMs = player.duration.takeIf { it > 0L } ?: totalDurationMs
     }
 
     private fun resolvedDurationMs(): Long =
-        player.duration.takeIf { it > 0L } ?: totalDurationMs
+        playerInstance?.duration?.takeIf { it > 0L } ?: totalDurationMs
 }
 
 @Composable
-fun rememberVoiceMessagePlaybackState(): VoiceMessagePlaybackState {
+fun rememberVoiceMessagePlaybackState(
+    onPlaybackStarting: (() -> Unit)? = null
+): VoiceMessagePlaybackState {
     val context = LocalContext.current.applicationContext
-    val playbackState = remember(context) { VoiceMessagePlaybackState(context) }
+    val playbackState = remember(context) {
+        VoiceMessagePlaybackState(context, onPlaybackStarting = onPlaybackStarting)
+    }
 
-    LaunchedEffect(playbackState, playbackState.hasActivePlayback, playbackState.isPlaying, playbackState.isBuffering) {
-        while (playbackState.hasActivePlayback) {
+    LaunchedEffect(playbackState, playbackState.isPlaying, playbackState.isBuffering) {
+        while (playbackState.isPlaying || playbackState.isBuffering) {
             playbackState.refreshPosition()
-            delay(if (playbackState.isPlaying || playbackState.isBuffering) 90L else 220L)
+            delay(90L)
         }
     }
 
@@ -165,10 +196,27 @@ fun rememberVoiceMessagePlaybackState(): VoiceMessagePlaybackState {
 internal data class VideoNotePlaybackTarget(val chatId: Long, val messageId: Long)
 
 @Stable
-class VideoNotePlaybackState(context: Context) {
-    internal val player = ExoPlayer.Builder(context.applicationContext).build().apply {
-        volume = 1f
-        repeatMode = Player.REPEAT_MODE_OFF
+class VideoNotePlaybackState(
+    context: Context,
+    private val onPlaybackStarting: (() -> Unit)? = null
+) {
+    private val appContext = context.applicationContext
+    private var playerInstance: ExoPlayer? = null
+    internal val player: ExoPlayer
+        get() = ensurePlayer()
+
+    private fun ensurePlayer(): ExoPlayer {
+        playerInstance?.let { return it }
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        return ExoPlayer.Builder(appContext).build().apply {
+            setAudioAttributes(audioAttributes, true)
+            volume = 1f
+            repeatMode = Player.REPEAT_MODE_OFF
+            addListener(listener)
+        }.also { playerInstance = it }
     }
 
     private val listener = object : Player.Listener {
@@ -198,10 +246,6 @@ class VideoNotePlaybackState(context: Context) {
     var totalDurationMs by mutableLongStateOf(0L)
         private set
 
-    init {
-        player.addListener(listener)
-    }
-
     fun isActive(message: Message): Boolean =
         activeTarget?.let { t ->
             t.chatId == message.chatId && t.messageId == message.messageId
@@ -211,12 +255,14 @@ class VideoNotePlaybackState(context: Context) {
         val file = message.fileLocalPath?.let(::File)
         if (file?.exists() != true) return
 
+        val player = ensurePlayer()
         val target = VideoNotePlaybackTarget(
             chatId = message.chatId,
             messageId = message.messageId
         )
 
         if (activeTarget != target) {
+            onPlaybackStarting?.invoke()
             activeTarget = target
             currentPositionMs = 0L
             totalDurationMs = (message.duration ?: 0L) * 1000L
@@ -229,6 +275,7 @@ class VideoNotePlaybackState(context: Context) {
         }
 
         if (player.playbackState == Player.STATE_ENDED) {
+            onPlaybackStarting?.invoke()
             activeTarget = target
             player.seekTo(0L)
             currentPositionMs = 0L
@@ -237,15 +284,20 @@ class VideoNotePlaybackState(context: Context) {
             return
         }
 
-        if (player.isPlaying) player.pause() else {
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            onPlaybackStarting?.invoke()
             player.playWhenReady = true
             player.play()
         }
     }
 
     fun pause() {
-        if (player.isPlaying) {
-            player.pause()
+        playerInstance?.let { player ->
+            if (player.isPlaying) {
+                player.pause()
+            }
         }
     }
 
@@ -261,28 +313,39 @@ class VideoNotePlaybackState(context: Context) {
     internal val hasActivePlayback: Boolean get() = activeTarget != null
 
     fun release() {
-        player.removeListener(listener)
-        player.release()
+        playerInstance?.let { player ->
+            player.removeListener(listener)
+            player.release()
+        }
+        playerInstance = null
+        activeTarget = null
+        isPlaying = false
+        isBuffering = false
     }
 
     internal fun refreshPosition() {
+        val player = playerInstance ?: return
         currentPositionMs = player.currentPosition.coerceAtLeast(0L)
         totalDurationMs = player.duration.takeIf { it > 0L } ?: totalDurationMs
     }
 
     private fun resolvedDurationMs(): Long =
-        player.duration.takeIf { it > 0L } ?: totalDurationMs
+        playerInstance?.duration?.takeIf { it > 0L } ?: totalDurationMs
 }
 
 @Composable
-fun rememberVideoNotePlaybackState(): VideoNotePlaybackState {
+fun rememberVideoNotePlaybackState(
+    onPlaybackStarting: (() -> Unit)? = null
+): VideoNotePlaybackState {
     val context = LocalContext.current.applicationContext
-    val state = remember(context) { VideoNotePlaybackState(context) }
+    val state = remember(context) {
+        VideoNotePlaybackState(context, onPlaybackStarting = onPlaybackStarting)
+    }
 
-    LaunchedEffect(state, state.hasActivePlayback, state.isPlaying, state.isBuffering) {
-        while (state.hasActivePlayback) {
+    LaunchedEffect(state, state.isPlaying, state.isBuffering) {
+        while (state.isPlaying || state.isBuffering) {
             state.refreshPosition()
-            delay(if (state.isPlaying || state.isBuffering) 90L else 220L)
+            delay(90L)
         }
     }
 

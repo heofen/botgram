@@ -1,12 +1,16 @@
 package com.heofen.botgram.database.tables
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.heofen.botgram.ChatType
 import com.heofen.botgram.MessageType
 
 /** Сущность чата в локальной базе Room. */
-@Entity(tableName = "chats")
+@Entity(
+    tableName = "chats",
+    indices = [Index(value = ["lastMessageTime"])]
+)
 data class Chat(
     @PrimaryKey
     val id: Long,

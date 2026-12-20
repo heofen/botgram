@@ -154,6 +154,46 @@ class TelegramUpdateProcessorTest {
         assertEquals(listOf(20L), chatStore.refreshedAvatarChatIds)
     }
 
+    @Test
+    fun process_repeatedMessagesFromSameSender_throttlesAvatarRefresh() {
+        val chatStore = FakeChatStore()
+        val messageStore = FakeMessageStore()
+        val userStore = FakeUserStore()
+        var currentTime = 1_000L
+        val processor = TelegramUpdateProcessor(
+            chatStore = chatStore,
+            messageStore = messageStore,
+            userStore = userStore,
+            avatarRefreshTtlMs = 60_000L,
+            nowMs = { currentTime }
+        )
+
+        runBlocking {
+            processor.process(
+                TelegramUpdate.NewMessage(
+                    updateId = 1L,
+                    message = incomingMessage(messageId = 1L, timestamp = 1_000L, text = "first")
+                )
+            )
+            currentTime = 10_000L
+            processor.process(
+                TelegramUpdate.NewMessage(
+                    updateId = 2L,
+                    message = incomingMessage(messageId = 2L, timestamp = 10_000L, text = "second")
+                )
+            )
+            currentTime = 70_000L
+            processor.process(
+                TelegramUpdate.NewMessage(
+                    updateId = 3L,
+                    message = incomingMessage(messageId = 3L, timestamp = 70_000L, text = "third")
+                )
+            )
+        }
+
+        assertEquals(listOf(30L, 30L), userStore.refreshedAvatarUserIds)
+    }
+
     private fun incomingMessage(
         messageId: Long,
         timestamp: Long,

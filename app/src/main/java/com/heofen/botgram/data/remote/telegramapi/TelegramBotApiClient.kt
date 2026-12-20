@@ -3,8 +3,11 @@ package com.heofen.botgram.data.remote.telegramapi
 import android.util.Log
 import com.heofen.botgram.data.remote.OutgoingVisualMedia
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.FormBody
@@ -14,20 +17,25 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /** Исключение сетевого слоя Telegram с HTTP- и API-метаданными. */
 class TelegramApiException(
     message: String,
     val statusCode: Int? = null,
     val errorCode: Int? = null,
-    val description: String? = null
+    val description: String? = null,
+    val retryAfterSeconds: Int? = null
 ) : Exception(message)
 
 /**
@@ -37,9 +45,14 @@ class TelegramApiException(
  */
 class TelegramBotApiClient(
     private val token: String,
-    private val client: OkHttpClient = OkHttpClient()
+    baseClient: OkHttpClient = OkHttpClient()
 ) {
     private val isClosed = AtomicBoolean(false)
+    private val client = baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
     private val longPollingClient = client.newBuilder()
         .readTimeout(65, TimeUnit.SECONDS)
         .build()
@@ -258,7 +271,7 @@ class TelegramBotApiClient(
             .header("User-Agent", "Mozilla/5.0 (Android) botgram")
             .build()
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) {
                 throw TelegramApiException(
                     message = "GET $url failed with HTTP ${response.code}",
@@ -270,25 +283,55 @@ class TelegramBotApiClient(
         }
     }
 
-    /** Скачивает файл Telegram по `file_path` в локальный файл. */
+    /** Скачивает файл Telegram по `file_path` в локальный файл атомарно через временный файл. */
     suspend fun downloadFile(filePath: String, destination: File): Boolean = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(fileBaseUrl + filePath)
             .build()
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) {
-                throw TelegramApiException("downloadFile failed with HTTP ${response.code}")
+                throw TelegramApiException(
+                    message = "downloadFile failed with HTTP ${response.code}",
+                    statusCode = response.code
+                )
             }
 
-            destination.parentFile?.mkdirs()
-            response.body?.byteStream()?.use { input ->
-                destination.outputStream().use { output ->
-                    input.copyTo(output)
+            val parent = destination.parentFile
+            parent?.mkdirs()
+            val tempFile = File.createTempFile(
+                destination.nameWithoutExtension.ifBlank { "download" }.take(24) + "_",
+                ".tmp",
+                parent
+            )
+            try {
+                response.body?.byteStream()?.use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: run {
+                    tempFile.delete()
+                    return@withContext false
                 }
-            } ?: return@withContext false
 
-            destination.exists() && destination.length() > 0
+                if (!tempFile.exists() || tempFile.length() <= 0L) {
+                    tempFile.delete()
+                    return@withContext false
+                }
+
+                if (destination.exists() && !destination.delete()) {
+                    Log.w("TelegramBotApiClient", "Failed to replace existing file: ${destination.absolutePath}")
+                }
+                val moved = tempFile.renameTo(destination)
+                if (!moved) {
+                    tempFile.copyTo(destination, overwrite = true)
+                    tempFile.delete()
+                }
+                destination.exists() && destination.length() > 0L
+            } catch (e: Throwable) {
+                tempFile.delete()
+                throw e
+            }
         }
     }
 
@@ -329,13 +372,32 @@ class TelegramBotApiClient(
         caches.forEach(Cache::close)
     }
 
+    /** Выполняет асинхронный OkHttp-запрос с поддержкой отмены корутины. */
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isCancelled) return
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isCancelled) {
+                    response.close()
+                    return
+                }
+                continuation.resume(response)
+            }
+        })
+    }
+
     /** Выполняет GET-запрос и парсит тело как JSON-объект. */
     private suspend fun getJson(httpUrl: okhttp3.HttpUrl): JSONObject = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(httpUrl)
             .build()
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             val body = response.body?.string()
                 ?: throw TelegramApiException("Empty response body for ${httpUrl.encodedPath}")
             val json = parseJsonBody(body, httpUrl.encodedPath)
@@ -364,7 +426,7 @@ class TelegramBotApiClient(
 
         val httpClient = if (useLongPollingClient) longPollingClient else client
 
-        httpClient.newCall(request).execute().use { response ->
+        httpClient.newCall(request).awaitResponse().use { response ->
             val responseBody = response.body?.string()
                 ?: throw TelegramApiException("Empty response body for $method")
             val json = parseJsonBody(responseBody, method)
@@ -390,7 +452,7 @@ class TelegramBotApiClient(
             .post(body)
             .build()
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             val responseBody = response.body?.string()
                 ?: throw TelegramApiException("Empty response body for $method")
             val json = parseJsonBody(responseBody, method)
@@ -489,6 +551,9 @@ class TelegramBotApiClient(
         )
 
         if (!response.ok) {
+            val retryAfter = json.optJSONObject("parameters")
+                ?.optInt("retry_after")
+                ?.takeIf { it > 0 }
             throw TelegramApiException(
                 message = buildString {
                     append("Telegram API error")
@@ -496,7 +561,8 @@ class TelegramBotApiClient(
                     response.description?.let { append(": ").append(it) }
                 },
                 errorCode = response.errorCode,
-                description = response.description
+                description = response.description,
+                retryAfterSeconds = retryAfter
             )
         }
 
@@ -507,7 +573,7 @@ class TelegramBotApiClient(
         return try {
             JSONObject(body)
         } catch (_: JSONException) {
-            throw TelegramApiException("Invalid JSON response for $requestName: $body")
+            throw TelegramApiException("Invalid JSON response for $requestName")
         }
     }
 
@@ -518,6 +584,9 @@ class TelegramBotApiClient(
     ): Nothing {
         val errorCode = json.optInt("error_code").takeIf { it != 0 }
         val description = json.optString("description").takeIf { it.isNotBlank() }
+        val retryAfter = json.optJSONObject("parameters")
+            ?.optInt("retry_after")
+            ?.takeIf { it > 0 }
         val message = buildString {
             append("HTTP ").append(statusCode).append(" for ").append(path)
             errorCode?.let { append(" (Telegram ").append(it).append(")") }
@@ -527,7 +596,8 @@ class TelegramBotApiClient(
             message = message,
             statusCode = statusCode,
             errorCode = errorCode,
-            description = description
+            description = description,
+            retryAfterSeconds = retryAfter
         )
     }
 

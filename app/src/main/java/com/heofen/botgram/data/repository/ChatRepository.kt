@@ -10,7 +10,11 @@ import com.heofen.botgram.database.dao.ChatDao
 import com.heofen.botgram.database.tables.Chat
 import com.heofen.botgram.database.tables.ChatListItem
 import com.heofen.botgram.utils.toDbChat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Репозиторий чатов и списка диалогов. */
@@ -19,6 +23,8 @@ class ChatRepository(
     private val mediaManager: MediaManager,
     private val gateway: TelegramGateway
 ) : ChatSyncStore {
+    private val writeMutex = Mutex()
+
     /** Возвращает поток списка чатов для главного экрана. */
     fun getAllChats(): Flow<List<ChatListItem>> = chatDao.getAllChatListItems()
 
@@ -29,26 +35,33 @@ class ChatRepository(
 
     suspend fun chatExists(id: Long): Boolean = chatDao.chatExists(id)
 
-    suspend fun insertChat(chat: Chat) = chatDao.insert(chat)
+    suspend fun insertChat(chat: Chat) = writeMutex.withLock { chatDao.insert(chat) }
 
-    override suspend fun upsertChat(chat: Chat) = chatDao.upsert(chat.mergeStoredState())
+    override suspend fun upsertChat(chat: Chat) = writeMutex.withLock {
+        chatDao.upsert(chat.mergeStoredState())
+    }
 
     override suspend fun updateLastMessage(chatId: Long, type: MessageType?, text: String?, time: Long?, senderId: Long?) =
-        chatDao.updateLastMessage(chatId, type, text, time, senderId)
+        writeMutex.withLock {
+            chatDao.updateLastMessage(chatId, type, text, time, senderId)
+        }
 
     override suspend fun updateAvatar(
         chatId: Long,
         fileId: String?,
         fileUniqueId: String?,
         localPath: String?,
-    ) = chatDao.updateAvatar(chatId, fileId, fileUniqueId, localPath)
+    ) = writeMutex.withLock {
+        chatDao.updateAvatar(chatId, fileId, fileUniqueId, localPath)
+    }
 
     /** Докачивает аватар чата, если он ещё не сохранён локально. */
     suspend fun loadAvatarIfMissing(chatId: Long) {
         val chat = chatDao.getById(chatId) ?: return
 
         if (chat.avatarLocalPath != null) {
-            if (File(chat.avatarLocalPath).exists()) return
+            val exists = withContext(Dispatchers.IO) { File(chat.avatarLocalPath).exists() }
+            if (exists) return
         }
 
         refreshAvatar(chatId)
@@ -59,15 +72,20 @@ class ChatRepository(
 
     /** Синхронизирует актуальный аватар чата с Telegram. */
     override suspend fun refreshAvatar(chatId: Long): AvatarFetchResult? {
-        val current = chatDao.getById(chatId) ?: return null
+        chatDao.getById(chatId) ?: return null
         val avatar = mediaManager.downloadChatAvatar(chatId) ?: return null
-        return applyFetchedAvatar(chatId = chatId, current = current, avatar = avatar)
+        return writeMutex.withLock {
+            val current = chatDao.getById(chatId) ?: return@withLock null
+            applyFetchedAvatar(chatId = chatId, current = current, avatar = avatar)
+        }
     }
 
     /** Синхронизирует полную информацию о чате (включая описание). */
     suspend fun refreshChatInfo(chatId: Long) {
         val remoteChat = gateway.getChat(chatId) ?: return
-        chatDao.updateDescription(chatId, remoteChat.description)
+        writeMutex.withLock {
+            chatDao.updateDescription(chatId, remoteChat.description)
+        }
     }
 
     /** Получает количество участников чата. */

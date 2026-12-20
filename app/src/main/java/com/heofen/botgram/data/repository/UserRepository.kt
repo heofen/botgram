@@ -7,7 +7,11 @@ import com.heofen.botgram.data.remote.TelegramGateway
 import com.heofen.botgram.data.sync.UserSyncStore
 import com.heofen.botgram.database.dao.UserDao
 import com.heofen.botgram.database.tables.User
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Репозиторий пользователей. */
@@ -16,6 +20,8 @@ class UserRepository(
     private val mediaManager: MediaManager,
     private val gateway: TelegramGateway
 ) : UserSyncStore {
+    private val writeMutex = Mutex()
+
     /** Наблюдает за изменениями конкретного пользователя. */
     fun observeById(id: Long): Flow<User?> = userDao.observeById(id)
 
@@ -29,16 +35,20 @@ class UserRepository(
 
     suspend fun userExists(id: Long): Boolean = userDao.userExists(id)
 
-    suspend fun insertUser(user: User) = userDao.insert(user)
+    suspend fun insertUser(user: User) = writeMutex.withLock { userDao.insert(user) }
 
-    override suspend fun upsertUser(user: User) = userDao.upsert(user.mergeStoredState())
+    override suspend fun upsertUser(user: User) = writeMutex.withLock {
+        val current = userDao.getById(user.id)
+        userDao.upsert(mergeIncomingUserWithStoredState(incoming = user, current = current))
+    }
 
     /** Докачивает аватар пользователя, если он ещё не сохранён локально. */
     suspend fun loadAvatarIfMissing(userId: Long) {
         val user = userDao.getById(userId) ?: return
 
         if (user.avatarLocalPath != null) {
-            if (File(user.avatarLocalPath).exists()) return
+            val exists = withContext(Dispatchers.IO) { File(user.avatarLocalPath).exists() }
+            if (exists) return
         }
 
         refreshAvatar(userId)
@@ -46,16 +56,21 @@ class UserRepository(
 
     /** Синхронизирует актуальный аватар пользователя с Telegram. */
     override suspend fun refreshAvatar(userId: Long): AvatarFetchResult? {
-        val current = userDao.getById(userId) ?: return null
+        userDao.getById(userId) ?: return null
         val avatar = mediaManager.downloadUserAvatar(userId) ?: return null
-        return applyFetchedAvatar(userId = userId, current = current, avatar = avatar)
+        return writeMutex.withLock {
+            val current = userDao.getById(userId) ?: return@withLock null
+            applyFetchedAvatar(userId = userId, current = current, avatar = avatar)
+        }
     }
 
     /** Синхронизирует актуальное био пользователя. */
     suspend fun refreshBio(userId: Long, username: String) {
         val result = gateway.fetchUserBio(username)
         if (result is PublicProfileBioResult.Success) {
-            userDao.updateBio(userId, result.bio)
+            writeMutex.withLock {
+                userDao.updateBio(userId, result.bio)
+            }
         }
     }
 
@@ -82,15 +97,19 @@ class UserRepository(
             }
         }
     }
+}
 
-    /** Сохраняет локально ценные поля, если сервер прислал неполную версию пользователя. */
-    private suspend fun User.mergeStoredState(): User {
-        val current = userDao.getById(id) ?: return this
-        return copy(
-            avatarFileId = avatarFileId ?: current.avatarFileId,
-            avatarFileUniqueId = avatarFileUniqueId ?: current.avatarFileUniqueId,
-            avatarLocalPath = avatarLocalPath ?: current.avatarLocalPath,
-            bio = bio ?: current.bio
-        )
-    }
+/** Сохраняет локально ценные поля, если сервер прислал неполную версию пользователя. */
+internal fun mergeIncomingUserWithStoredState(
+    incoming: User,
+    current: User?
+): User {
+    if (current == null) return incoming
+    return incoming.copy(
+        languageCode = incoming.languageCode ?: current.languageCode,
+        avatarFileId = incoming.avatarFileId ?: current.avatarFileId,
+        avatarFileUniqueId = incoming.avatarFileUniqueId ?: current.avatarFileUniqueId,
+        avatarLocalPath = incoming.avatarLocalPath ?: current.avatarLocalPath,
+        bio = incoming.bio ?: current.bio
+    )
 }

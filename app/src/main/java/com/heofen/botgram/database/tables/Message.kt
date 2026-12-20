@@ -1,12 +1,19 @@
 package com.heofen.botgram.database.tables
 
 import androidx.room.Entity
+import androidx.room.Index
 import com.heofen.botgram.MessageType
 
 /** Сущность сообщения в локальной базе данных. */
 @Entity(
     tableName = "messages",
-    primaryKeys = ["chatId", "messageId"]
+    primaryKeys = ["chatId", "messageId"],
+    indices = [
+        Index(value = ["chatId", "timestamp", "messageId"]),
+        Index(value = ["mediaGroupId"]),
+        Index(value = ["fileUniqueId"]),
+        Index(value = ["chatId", "replyMsgId"])
+    ]
 )
 data class Message(
     val messageId: Long,

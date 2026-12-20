@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.heofen.botgram.ChatType
 import com.heofen.botgram.MainActivity
 import com.heofen.botgram.MessageType
 import com.heofen.botgram.R
@@ -44,14 +45,17 @@ class MessageNotifier(
         val title = chat?.let(::resolveChatTitle)
             ?: sender?.let(::resolveSenderName)
             ?: context.getString(R.string.notification_message_default_sender)
-        val body = resolveMessagePreview(message, sender, isPersonalChat = chat?.firstName != null || chat == null)
+        val isPersonalChat = chat == null || chat.type == ChatType.PRIVATE
+        val body = resolveMessagePreview(message, sender, isPersonalChat = isPersonalChat)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CHAT_ID, message.chatId)
         }
+        val requestCode = (message.chatId xor (message.chatId ushr 32)).toInt()
         val contentIntent = PendingIntent.getActivity(
             context,
-            message.chatId.hashCode(),
+            requestCode,
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -68,8 +72,9 @@ class MessageNotifier(
             .setShowWhen(true)
             .setContentIntent(contentIntent)
 
+        val chatTag = "$NOTIFICATION_TAG_PREFIX${message.chatId}"
         runCatching {
-            notificationManager.notify(NOTIFICATION_TAG, message.chatId.hashCode(), builder.build())
+            notificationManager.notify(chatTag, MESSAGE_NOTIFICATION_ID, builder.build())
         }
     }
 
@@ -150,7 +155,9 @@ class MessageNotifier(
     }
 
     companion object {
+        const val EXTRA_CHAT_ID = "extra_chat_id"
         private const val CHANNEL_ID = "messages_channel"
-        private const val NOTIFICATION_TAG = "message"
+        private const val NOTIFICATION_TAG_PREFIX = "message_"
+        private const val MESSAGE_NOTIFICATION_ID = 1001
     }
 }

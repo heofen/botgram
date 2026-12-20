@@ -45,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -75,8 +76,7 @@ dependencies {
     implementation(libs.androidx.paging.compose)
     implementation(libs.backdrop)
     implementation(libs.androidx.compose.material.icons.extended)
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation(libs.ktor.client.okhttp)
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("io.coil-kt:coil-compose:2.5.0")
     implementation("io.coil-kt:coil-gif:2.5.0")
@@ -85,8 +85,4 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation(libs.telephoto.zoomable.image.coil)
-}
-
-configurations.all {
-    exclude(group = "io.ktor", module = "ktor-client-java")
 }

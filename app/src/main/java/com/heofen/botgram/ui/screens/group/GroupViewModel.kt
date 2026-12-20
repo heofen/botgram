@@ -430,6 +430,45 @@ class GroupViewModel(
         }
     }
 
+    /** Повторяет отправку неудавшегося текстового сообщения. */
+    fun retryPendingMessage(localId: String) {
+        val entry = _sendingMessages.value.firstOrNull { it.localId == localId && it.status == SendStatus.FAILED }
+            ?: return
+        val text = entry.message.text ?: return
+        val replyToMessageId = entry.message.replyMsgId
+
+        _sendingMessages.update { list ->
+            list.map { if (it.localId == localId) it.copy(status = SendStatus.SENDING) else it }
+        }
+
+        viewModelScope.launch {
+            val sentMessage = messageRepository.sendTextMessage(
+                chatId = chatId,
+                text = text,
+                replyToMessageId = replyToMessageId
+            )
+            if (sentMessage != null) {
+                _sendingMessages.update { list -> list.filterNot { it.localId == localId } }
+                chatRepository.updateLastMessage(
+                    chatId = sentMessage.chatId,
+                    type = sentMessage.type,
+                    text = sentMessage.text ?: sentMessage.caption,
+                    time = sentMessage.timestamp,
+                    senderId = sentMessage.senderId
+                )
+            } else {
+                _sendingMessages.update { list ->
+                    list.map { if (it.localId == localId) it.copy(status = SendStatus.FAILED) else it }
+                }
+            }
+        }
+    }
+
+    /** Удаляет неудавшееся сообщение из локальной очереди отправки. */
+    fun removePendingMessage(localId: String) {
+        _sendingMessages.update { list -> list.filterNot { it.localId == localId } }
+    }
+
     private fun sendMediaMessages(caption: String?, mediaItems: List<ComposerMediaItem>, replyToMessageId: Long?) {
         _uiState.update {
             it.copy(
@@ -450,6 +489,16 @@ class GroupViewModel(
                     caption = caption,
                     replyToMessageId = replyToMessageId
                 )
+                if (sentMessages.isEmpty()) {
+                    // Возвращаем черновик и выбранные вложения, чтобы пользователь не потерял их при ошибке.
+                    _uiState.update { current ->
+                        current.copy(
+                            messageText = current.messageText.ifBlank { caption.orEmpty() },
+                            pendingMedia = (mediaItems + current.pendingMedia).distinctBy { it.localPath }
+                        )
+                    }
+                    return@launch
+                }
                 sentMessages.lastOrNull()?.let { lastSentMessage ->
                     chatRepository.updateLastMessage(
                         chatId = lastSentMessage.chatId,
@@ -459,9 +508,27 @@ class GroupViewModel(
                         senderId = lastSentMessage.senderId
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("GroupViewModel", "Failed to send media", e)
+                _uiState.update { current ->
+                    current.copy(
+                        messageText = current.messageText.ifBlank { caption.orEmpty() },
+                        pendingMedia = (mediaItems + current.pendingMedia).distinctBy { it.localPath }
+                    )
+                }
             }
+        }
+    }
+
+    fun sendLocationInBackground(
+        latitude: Double,
+        longitude: Double,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(sendLocation(latitude, longitude))
         }
     }
 
@@ -495,9 +562,21 @@ class GroupViewModel(
             } else {
                 false
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("GroupViewModel", "Failed to send location", e)
             false
+        }
+    }
+
+    fun sendDocumentInBackground(
+        localPath: String,
+        mimeType: String,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(sendDocument(localPath, mimeType))
         }
     }
 
@@ -505,11 +584,12 @@ class GroupViewModel(
         val state = _uiState.value
         val caption = state.messageText.trim().ifBlank { null }
         val replyToMessageId = state.replyToMessageId
+        val localFile = File(localPath)
 
         return try {
             val sentMessage = messageRepository.sendDocumentMessage(
                 chatId = chatId,
-                localFile = File(localPath),
+                localFile = localFile,
                 mimeType = mimeType,
                 caption = caption,
                 replyToMessageId = replyToMessageId
@@ -532,10 +612,14 @@ class GroupViewModel(
                 )
                 true
             } else {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { localFile.delete() }
                 false
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("GroupViewModel", "Failed to send document", e)
+            kotlinx.coroutines.withContext(Dispatchers.IO) { localFile.delete() }
             false
         }
     }
@@ -556,6 +640,9 @@ class GroupViewModel(
             state.copy(
                 pendingMedia = state.pendingMedia.filterNot { it.localPath == localPath }
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(localPath).delete() }
         }
     }
 

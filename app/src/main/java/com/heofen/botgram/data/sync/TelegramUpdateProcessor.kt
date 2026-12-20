@@ -47,8 +47,12 @@ interface UserSyncStore {
 class TelegramUpdateProcessor(
     private val chatStore: ChatSyncStore,
     private val messageStore: MessageSyncStore,
-    private val userStore: UserSyncStore
+    private val userStore: UserSyncStore,
+    private val avatarRefreshTtlMs: Long = DEFAULT_AVATAR_REFRESH_TTL_MS,
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
+    private val lastUserAvatarRefreshMs = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
     /** Обрабатывает одно обновление и возвращает сохранённое сообщение, если оно есть. */
     suspend fun process(update: TelegramUpdate): Message? {
         return when (update) {
@@ -64,25 +68,31 @@ class TelegramUpdateProcessor(
         val sender = message.sender?.toDbUser()
         if (sender != null) {
             userStore.upsertUser(sender)
-            val avatar = userStore.refreshAvatar(sender.id)
-            if (message.chat.type == ChatType.PRIVATE && avatar != null) {
-                when (avatar) {
-                    is AvatarFetchResult.Available -> {
-                        chatStore.updateAvatar(
-                            chatId = message.chat.id,
-                            fileId = avatar.fileId,
-                            fileUniqueId = avatar.fileUniqueId,
-                            localPath = avatar.localPath
-                        )
-                    }
+            val currentTime = nowMs()
+            val lastRefresh = lastUserAvatarRefreshMs[sender.id]
+            val shouldRefreshAvatar = lastRefresh == null || (currentTime - lastRefresh) >= avatarRefreshTtlMs
+            if (shouldRefreshAvatar) {
+                lastUserAvatarRefreshMs[sender.id] = currentTime
+                val avatar = userStore.refreshAvatar(sender.id)
+                if (message.chat.type == ChatType.PRIVATE && avatar != null) {
+                    when (avatar) {
+                        is AvatarFetchResult.Available -> {
+                            chatStore.updateAvatar(
+                                chatId = message.chat.id,
+                                fileId = avatar.fileId,
+                                fileUniqueId = avatar.fileUniqueId,
+                                localPath = avatar.localPath
+                            )
+                        }
 
-                    AvatarFetchResult.Missing -> {
-                        chatStore.updateAvatar(
-                            chatId = message.chat.id,
-                            fileId = null,
-                            fileUniqueId = null,
-                            localPath = null
-                        )
+                        AvatarFetchResult.Missing -> {
+                            chatStore.updateAvatar(
+                                chatId = message.chat.id,
+                                fileId = null,
+                                fileUniqueId = null,
+                                localPath = null
+                            )
+                        }
                     }
                 }
             }
@@ -118,5 +128,9 @@ class TelegramUpdateProcessor(
             time = lastMessage?.timestamp,
             senderId = lastMessage?.senderId
         )
+    }
+
+    companion object {
+        const val DEFAULT_AVATAR_REFRESH_TTL_MS = 60L * 60L * 1000L
     }
 }

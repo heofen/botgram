@@ -186,7 +186,7 @@ private fun ProfileContent(
             }
         }
 
-        val collapseProgress by remember(collapseRangePx, headerOffsetPx) {
+        val collapseProgress by remember(collapseRangePx) {
             derivedStateOf {
                 if (collapseRangePx <= 0f) 1f else (headerOffsetPx / collapseRangePx).coerceIn(0f, 1f)
             }
@@ -453,8 +453,10 @@ private fun ProfileAnimatedAvatar(
 ) {
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val animatedStatusBarPadding = lerp(0.dp, statusBarHeight, collapseProgress)
-    val imageFile = remember(info.avatarPath) {
-        info.avatarPath?.let(::File)?.takeIf(File::exists)
+    val imageFile by androidx.compose.runtime.produceState<File?>(initialValue = null, info.avatarPath) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            info.avatarPath?.let(::File)?.takeIf(File::exists)
+        }
     }
     val animatedWidth = lerp(metrics.screenWidth, metrics.collapsedAvatarSize, collapseProgress)
     val animatedHeight = lerp(metrics.expandedImageHeight, metrics.collapsedAvatarSize, collapseProgress)
@@ -672,7 +674,8 @@ private fun ProfileAdminsCard(
                 .padding(vertical = 8.dp)
         ) {
             admins.forEachIndexed { index, admin ->
-                val avatarPath by getAdminAvatar(admin.user.id).collectAsState(initial = null)
+                val avatarFlow = remember(admin.user.id) { getAdminAvatar(admin.user.id) }
+                val avatarPath by avatarFlow.collectAsState(initial = null)
                 ProfileAdminRow(admin, avatarPath)
                 if (index < admins.size - 1) {
                     HorizontalDivider(
@@ -690,8 +693,10 @@ private fun ProfileAdminRow(admin: TelegramChatMember, avatarPath: String?) {
     val displayName = listOfNotNull(admin.user.firstName, admin.user.lastName).joinToString(" ")
     val username = admin.user.username?.let { "@$it" } ?: ""
     val initials = admin.user.firstName.firstOrNull()?.toString()?.uppercase() ?: "?"
-    val imageFile = remember(avatarPath) {
-        avatarPath?.let(::File)?.takeIf(File::exists)
+    val imageFile by androidx.compose.runtime.produceState<File?>(initialValue = null, avatarPath) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            avatarPath?.let(::File)?.takeIf(File::exists)
+        }
     }
 
     Row(

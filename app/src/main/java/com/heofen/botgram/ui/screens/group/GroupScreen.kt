@@ -178,7 +178,12 @@ fun GroupScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val voicePlaybackState = rememberVoiceMessagePlaybackState()
-    val videoNotePlaybackState = rememberVideoNotePlaybackState()
+    val videoNotePlaybackState = rememberVideoNotePlaybackState(
+        onPlaybackStarting = { voicePlaybackState.pause() }
+    )
+    SideEffect {
+        voicePlaybackState.onPlaybackStarting = { videoNotePlaybackState.pause() }
+    }
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val horizontalContentPadding = 12.dp
@@ -211,13 +216,15 @@ fun GroupScreen(
                 return@launch
             }
 
-            val sent = viewModel.sendDocument(
+            val appContext = context.applicationContext
+            viewModel.sendDocumentInBackground(
                 localPath = preparedDocument.localPath,
                 mimeType = preparedDocument.mimeType
-            )
-            context.showUploadToast(
-                if (sent) R.string.document_sent_success else R.string.document_send_failed
-            )
+            ) { sent ->
+                appContext.showUploadToast(
+                    if (sent) R.string.document_sent_success else R.string.document_send_failed
+                )
+            }
         }
     }
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
@@ -387,7 +394,11 @@ fun GroupScreen(
                         voicePlaybackState = voicePlaybackState,
                         videoNotePlaybackState = videoNotePlaybackState,
                         onAvatarClick = null,
-                        onClick = {},
+                        onClick = {
+                            if (pending.status == com.heofen.botgram.ui.components.SendStatus.FAILED) {
+                                viewModel.retryPendingMessage(pending.localId)
+                            }
+                        },
                         onMediaClick = {},
                         sendStatus = pending.status,
                         highlightQuery = if (isSearchActive) searchQuery.trim().takeIf { it.isNotEmpty() } else null,
@@ -786,20 +797,18 @@ private suspend fun Context.sendCurrentLocationOrNotify(viewModel: GroupViewMode
         return
     }
 
-    Log.d(
-        "GroupScreen",
-        "Resolved location lat=${location.latitude}, lon=${location.longitude}"
-    )
+    val appContext = applicationContext
     showLocationToast(R.string.location_resolved_sending)
 
-    val sent = viewModel.sendLocation(
+    viewModel.sendLocationInBackground(
         latitude = location.latitude,
         longitude = location.longitude
-    )
-    if (sent) {
-        showLocationToast(R.string.location_sent_success)
-    } else {
-        showLocationToast(R.string.location_send_failed)
+    ) { sent ->
+        if (sent) {
+            appContext.showLocationToast(R.string.location_sent_success)
+        } else {
+            appContext.showLocationToast(R.string.location_send_failed)
+        }
     }
 }
 
@@ -850,6 +859,8 @@ private fun Context.hasMediaAccessPermission(): Boolean {
     }
 }
 
+private const val LOCATION_MAX_AGE_MS = 2 * 60 * 1000L
+
 /** Пытается получить наиболее актуальную геолокацию пользователя. */
 @SuppressLint("MissingPermission")
 private suspend fun Context.resolveCurrentLocation(): Location? {
@@ -867,8 +878,10 @@ private suspend fun Context.resolveCurrentLocation(): Location? {
         return null
     }
 
+    val nowMs = System.currentTimeMillis()
     providers.asSequence()
         .mapNotNull { provider -> runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() }
+        .filter { nowMs - it.time <= LOCATION_MAX_AGE_MS }
         .maxByOrNull { it.time }
         ?.let { return it }
 
@@ -924,6 +937,18 @@ private data class PreparedUploadFile(
     val mimeType: String
 )
 
+private val safeUploadExtensionRegex = Regex("[^A-Za-z0-9]")
+
+private fun sanitizeUploadExtension(raw: String?): String {
+    return raw.orEmpty()
+        .trim()
+        .removePrefix(".")
+        .replace(safeUploadExtensionRegex, "")
+        .lowercase()
+        .take(16)
+        .ifBlank { "bin" }
+}
+
 /** Копирует выбранный медиафайл во внутренний cache, чтобы безопасно отправить его позже. */
 private fun prepareVisualMediaForUpload(
     contentResolver: ContentResolver,
@@ -934,14 +959,15 @@ private fun prepareVisualMediaForUpload(
         it.startsWith("image/") || it.startsWith("video/")
     } ?: return null
     val displayName = contentResolver.queryDisplayName(uri)
-    val extension = displayName
+    val rawExtension = displayName
         ?.substringAfterLast('.', "")
         ?.takeIf { it.isNotBlank() }
         ?: mimeType.substringAfter('/', "").substringBefore(';')
+    val extension = sanitizeUploadExtension(rawExtension)
     val uploadsDir = File(cacheDir, "uploads").apply { mkdirs() }
     val targetFile = File(
         uploadsDir,
-        "upload_${System.nanoTime()}.${extension.ifBlank { "bin" }}"
+        "upload_${System.nanoTime()}.$extension"
     )
 
     contentResolver.openInputStream(uri)?.use { input ->
@@ -965,20 +991,21 @@ private fun prepareFileForUpload(
 ): PreparedUploadFile? {
     val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
     val displayName = contentResolver.queryDisplayName(uri)
-    val extension = displayName
+    val rawExtension = displayName
         ?.substringAfterLast('.', "")
         ?.takeIf { it.isNotBlank() }
         ?: mimeType.substringAfter('/', "").substringBefore(';').takeIf { it.isNotBlank() }
-        ?: "bin"
+    val extension = sanitizeUploadExtension(rawExtension)
     val safeBaseName = displayName
         ?.substringBeforeLast('.', displayName)
-        ?.replace(Regex("""[\\/:*?"<>|]"""), "_")
+        ?.replace(Regex("""[\\/:*?"<>|.]"""), "_")
         ?.takeIf { it.isNotBlank() }
+        ?.take(64)
         ?: "file"
     val uploadsDir = File(cacheDir, "uploads").apply { mkdirs() }
     val targetFile = File(
         uploadsDir,
-        "${safeBaseName}_${System.nanoTime()}.${extension}"
+        "${safeBaseName}_${System.nanoTime()}.$extension"
     )
 
     contentResolver.openInputStream(uri)?.use { input ->

@@ -29,12 +29,23 @@ import org.koin.core.parameter.parametersOf
 
 /** Центральный Compose-граф навигации приложения. */
 @Composable
-fun BotgramNavHost(onLogOut: () -> Unit) {
+fun BotgramNavHost(
+    onLogOut: () -> Unit,
+    pendingChatId: Long? = null,
+    onPendingChatHandled: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     LaunchedEffect(backStackEntry?.destination?.route) {
         val route = backStackEntry?.destination?.route ?: "chat_list"
         PerfProfilerState.currentScreen = route.substringBefore('/')
+    }
+    LaunchedEffect(pendingChatId) {
+        val targetChatId = pendingChatId ?: return@LaunchedEffect
+        navController.navigate("group/$targetChatId") {
+            launchSingleTop = true
+        }
+        onPendingChatHandled()
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -129,8 +140,10 @@ fun BotgramNavHost(onLogOut: () -> Unit) {
         }
         }
 
-        PerformanceOverlay(
-            modifier = Modifier.align(Alignment.TopEnd)
-        )
+        if (com.heofen.botgram.BuildConfig.DEBUG) {
+            PerformanceOverlay(
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
+        }
     }
 }
