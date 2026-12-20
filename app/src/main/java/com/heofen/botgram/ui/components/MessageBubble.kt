@@ -1,11 +1,18 @@
 package com.heofen.botgram.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +32,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,8 +52,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -50,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
@@ -154,7 +169,58 @@ fun MessageDateDivider(timestamp: Long) {
     }
 }
 
+/** Колбэк для нажатий на `#хэштеги` в тексте сообщений. */
+val LocalMessageHashtagClick = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+@Composable
+private fun SelectionCheckIndicator(
+    visible: Boolean,
+    selected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+        exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
+        modifier = modifier
+    ) {
+        val bgColor by animateColorAsState(
+            targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "selectionCheckBg"
+        )
+        val borderColor by animateColorAsState(
+            targetValue = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            },
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "selectionCheckBorder"
+        )
+        Box(
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(bgColor)
+                .border(width = 1.5.dp, color = borderColor, shape = CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
 /** Универсальный пузырь сообщения с поддержкой reply, медиа и метаданных. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MsgBubble(
     msg: Message,
@@ -171,10 +237,15 @@ fun MsgBubble(
     videoNotePlaybackState: VideoNotePlaybackState? = null,
     onAvatarClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onReplyClick: (() -> Unit)? = null,
     onMediaClick: (() -> Unit)? = null,
     sendStatus: SendStatus? = null,
     highlightQuery: String? = null,
-    isCurrentSearchResult: Boolean = false
+    isCurrentSearchResult: Boolean = false,
+    selectable: Boolean = false,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false
 ) {
     val isMediaBubble = msg.type.isRichMediaBubble()
     val isVisualMediaBubble = msg.type.isVisualMediaBubble()
@@ -251,8 +322,16 @@ fun MsgBubble(
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = if (msg.isOutgoing) Arrangement.End else Arrangement.Start
+        horizontalArrangement = Arrangement.Start
     ) {
+        SelectionCheckIndicator(
+            visible = isSelectionMode,
+            selected = isSelected,
+            modifier = Modifier.align(Alignment.CenterVertically)
+        )
+        if (msg.isOutgoing) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
         if (!isPersonalMsg && !msg.isOutgoing) {
             Box(
                 modifier = Modifier.width(40.dp),
@@ -264,7 +343,7 @@ fun MsgBubble(
                             .size(36.dp)
                             .clip(CircleShape)
                             .then(
-                                if (onAvatarClick != null) {
+                                if (onAvatarClick != null && !isSelectionMode) {
                                     Modifier.clickable(onClick = onAvatarClick)
                                 } else {
                                     Modifier
@@ -307,34 +386,49 @@ fun MsgBubble(
                         shape = bubbleShape
                     )
                     .then(
-                        if (onClick != null) Modifier.clickable(onClick = onClick)
-                        else Modifier
+                        if (onClick != null || onLongClick != null) {
+                            Modifier.combinedClickable(
+                                onClick = { onClick?.invoke() },
+                                onLongClick = onLongClick
+                            )
+                        } else Modifier
                     )
             ) {
-                MessageBubbleContent(
-                    msg = msg,
-                    replyToMessage = replyToMessage,
-                    replySender = replySender,
-                    showChrome = showChrome,
-                    showMediaMetaOverlay = showMediaMetaOverlay,
-                    bodyHorizontalPadding = bodyHorizontalPadding,
-                    bodyTopPadding = bodyTopPadding,
-                    containerColor = containerColor,
-                    contentColor = contentColor,
-                    metaColor = metaColor,
-                    mediaShape = mediaShape,
-                    voicePlaybackState = voicePlaybackState,
-                    videoNotePlaybackState = videoNotePlaybackState,
-                    sendStatus = sendStatus,
-                    onMediaClick = onMediaClick,
-                    highlightQuery = highlightQuery,
-                    isCurrentSearchResult = isCurrentSearchResult
-                )
+                val bubbleContent: @Composable () -> Unit = {
+                    MessageBubbleContent(
+                        msg = msg,
+                        replyToMessage = replyToMessage,
+                        replySender = replySender,
+                        showChrome = showChrome,
+                        showMediaMetaOverlay = showMediaMetaOverlay,
+                        bodyHorizontalPadding = bodyHorizontalPadding,
+                        bodyTopPadding = bodyTopPadding,
+                        containerColor = containerColor,
+                        contentColor = contentColor,
+                        metaColor = metaColor,
+                        mediaShape = mediaShape,
+                        voicePlaybackState = voicePlaybackState,
+                        videoNotePlaybackState = videoNotePlaybackState,
+                        sendStatus = sendStatus,
+                        onMediaClick = if (isSelectionMode) null else onMediaClick,
+                        onReplyClick = if (isSelectionMode) null else onReplyClick,
+                        highlightQuery = highlightQuery,
+                        isCurrentSearchResult = isCurrentSearchResult
+                    )
+                }
+                if (selectable) {
+                    SelectionContainer {
+                        bubbleContent()
+                    }
+                } else {
+                    bubbleContent()
+                }
             }
         }
     }
 }
 /** Пузырь для медиагруппы: мозаика фото/видео, подпись и мета. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaGroupBubble(
     messages: List<Message>,
@@ -347,9 +441,13 @@ fun MediaGroupBubble(
     clusterPosition: MsgBubbleClusterPosition = MsgBubbleClusterPosition.Single,
     onAvatarClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onMediaClick: ((Long) -> Unit)? = null,
     highlightQuery: String? = null,
-    isCurrentSearchResult: Boolean = false
+    isCurrentSearchResult: Boolean = false,
+    selectable: Boolean = false,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false
 ) {
     val lastMsg = messages.last()
     val isOutgoing = lastMsg.isOutgoing
@@ -396,8 +494,16 @@ fun MediaGroupBubble(
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
+        horizontalArrangement = Arrangement.Start
     ) {
+        SelectionCheckIndicator(
+            visible = isSelectionMode,
+            selected = isSelected,
+            modifier = Modifier.align(Alignment.CenterVertically)
+        )
+        if (isOutgoing) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
         if (!isPersonalMsg && !isOutgoing) {
             Box(
                 modifier = Modifier.width(40.dp),
@@ -409,7 +515,7 @@ fun MediaGroupBubble(
                             .size(36.dp)
                             .clip(CircleShape)
                             .then(
-                                if (onAvatarClick != null) Modifier.clickable(onClick = onAvatarClick)
+                                if (onAvatarClick != null && !isSelectionMode) Modifier.clickable(onClick = onAvatarClick)
                                 else Modifier
                             )
                     ) {
@@ -442,21 +548,37 @@ fun MediaGroupBubble(
                         shape = bubbleShape
                     )
                     .then(
-                        if (onClick != null) Modifier.clickable(onClick = onClick)
-                        else Modifier
+                        if (onClick != null || onLongClick != null) {
+                            Modifier.combinedClickable(
+                                onClick = { onClick?.invoke() },
+                                onLongClick = onLongClick
+                            )
+                        } else Modifier
                     )
             ) {
                 Column(modifier = Modifier.wrapContentWidth()) {
-                    MediaGroupGrid(messages = messages, onMediaClick = onMediaClick)
+                    MediaGroupGrid(
+                        messages = messages,
+                        onMediaClick = if (isSelectionMode) null else onMediaClick
+                    )
                     if (hasCaption) {
-                        MediaCaptionFooter(
-                            msg = lastMsg,
-                            text = caption.orEmpty(),
-                            textColor = contentColor,
-                            metaColor = metaColor,
-                            highlightQuery = highlightQuery,
-                            isCurrentSearchResult = isCurrentSearchResult
-                        )
+                        val captionContent: @Composable () -> Unit = {
+                            MediaCaptionFooter(
+                                msg = lastMsg,
+                                text = caption.orEmpty(),
+                                textColor = contentColor,
+                                metaColor = metaColor,
+                                highlightQuery = highlightQuery,
+                                isCurrentSearchResult = isCurrentSearchResult
+                            )
+                        }
+                        if (selectable) {
+                            SelectionContainer {
+                                captionContent()
+                            }
+                        } else {
+                            captionContent()
+                        }
                     } else {
                         MediaMetaFooter(
                             msg = lastMsg,
@@ -478,15 +600,17 @@ private fun SenderNameBadge(sender: User?) {
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.20f))
     ) {
-        Text(
-            text = sender.displayName(),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
-        )
+        DisableSelection {
+            Text(
+                text = sender.displayName(),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
+            )
+        }
     }
     Spacer(modifier = Modifier.height(4.dp))
 }
@@ -509,6 +633,7 @@ private fun MessageBubbleContent(
     videoNotePlaybackState: VideoNotePlaybackState?,
     sendStatus: SendStatus? = null,
     onMediaClick: (() -> Unit)? = null,
+    onReplyClick: (() -> Unit)? = null,
     highlightQuery: String? = null,
     isCurrentSearchResult: Boolean = false
 ) {
@@ -525,6 +650,7 @@ private fun MessageBubbleContent(
                     replyMessage = replyToMessage,
                     replySender = replySender,
                     isOutgoing = msg.isOutgoing,
+                    onClick = onReplyClick,
                     modifier = replyPadding
                 )
             },
@@ -849,17 +975,68 @@ private fun MediaMetaFooter(
     }
 }
 
-/** Подсвечивает вхождения поискового запроса в тексте сообщения с использованием Monet цветов. */
-private fun buildHighlightedAnnotatedString(
+private val MESSAGE_ENTITY_REGEX = Regex(
+    pattern = "(https?://[^\\s<>()]+|www\\.[^\\s<>()]+|t\\.me/[A-Za-z0-9_/+\\-]+|@[A-Za-z0-9_]{3,32}|#[\\p{L}\\p{N}_]{2,64})",
+    option = RegexOption.IGNORE_CASE
+)
+
+/** Собирает `AnnotatedString` с подсветкой поиска и кликабельными ссылками, `@username` и `#хэштегами`. */
+@Composable
+private fun rememberRichMessageText(
+    text: String,
+    highlightQuery: String?,
+    isCurrentSearchResult: Boolean,
+    defaultColor: Color
+): AnnotatedString {
+    val activeHighlightBg = MaterialTheme.colorScheme.primary
+    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
+    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+    val linkColor = MaterialTheme.colorScheme.primary
+    val uriHandler = LocalUriHandler.current
+    val onHashtagClick = LocalMessageHashtagClick.current
+
+    return remember(
+        text,
+        highlightQuery,
+        isCurrentSearchResult,
+        defaultColor,
+        activeHighlightBg,
+        activeHighlightFg,
+        inactiveHighlightBg,
+        linkColor,
+        uriHandler,
+        onHashtagClick
+    ) {
+        buildRichMessageAnnotatedString(
+            text = text,
+            query = highlightQuery,
+            isCurrent = isCurrentSearchResult,
+            defaultColor = defaultColor,
+            activeHighlightBg = activeHighlightBg,
+            activeHighlightFg = activeHighlightFg,
+            inactiveHighlightBg = inactiveHighlightBg,
+            linkColor = linkColor,
+            onUrlClick = { url -> runCatching { uriHandler.openUri(url) } },
+            onTagClick = onHashtagClick
+        )
+    }
+}
+
+private fun buildRichMessageAnnotatedString(
     text: String,
     query: String?,
     isCurrent: Boolean,
     defaultColor: Color,
     activeHighlightBg: Color,
     activeHighlightFg: Color,
-    inactiveHighlightBg: Color
+    inactiveHighlightBg: Color,
+    linkColor: Color,
+    onUrlClick: (String) -> Unit,
+    onTagClick: ((String) -> Unit)?
 ): AnnotatedString {
-    if (query.isNullOrBlank() || !text.contains(query, ignoreCase = true)) {
+    val hasQuery = !query.isNullOrBlank() && text.contains(query, ignoreCase = true)
+    val entityMatches = MESSAGE_ENTITY_REGEX.findAll(text).toList()
+    if (!hasQuery && entityMatches.isEmpty()) {
         return AnnotatedString(text)
     }
 
@@ -867,28 +1044,87 @@ private fun buildHighlightedAnnotatedString(
     val highlightTextColor = if (isCurrent) activeHighlightFg else defaultColor
 
     return buildAnnotatedString {
-        var startIndex = 0
-        while (startIndex < text.length) {
-            val matchIndex = text.indexOf(query, startIndex, ignoreCase = true)
-            if (matchIndex == -1) {
-                append(text.substring(startIndex))
-                break
+        append(text)
+
+        entityMatches.forEach { match ->
+            val raw = match.value
+            val start = match.range.first
+            val end = match.range.last + 1
+            when {
+                raw.startsWith("@") -> {
+                    val username = raw.removePrefix("@")
+                    val url = "https://t.me/$username"
+                    addLink(
+                        clickable = LinkAnnotation.Clickable(
+                            tag = "mention",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(color = linkColor)
+                            ),
+                            linkInteractionListener = { onUrlClick(url) }
+                        ),
+                        start = start,
+                        end = end
+                    )
+                }
+                raw.startsWith("#") -> {
+                    if (onTagClick != null) {
+                        addLink(
+                            clickable = LinkAnnotation.Clickable(
+                                tag = "hashtag",
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(color = linkColor)
+                                ),
+                                linkInteractionListener = { onTagClick(raw) }
+                            ),
+                            start = start,
+                            end = end
+                        )
+                    } else {
+                        addStyle(SpanStyle(color = linkColor), start, end)
+                    }
+                }
+                else -> {
+                    val normalizedUrl = if (
+                        raw.startsWith("http://", ignoreCase = true) ||
+                        raw.startsWith("https://", ignoreCase = true)
+                    ) raw else "https://$raw"
+                    addLink(
+                        clickable = LinkAnnotation.Clickable(
+                            tag = "url",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            ),
+                            linkInteractionListener = { onUrlClick(normalizedUrl) }
+                        ),
+                        start = start,
+                        end = end
+                    )
+                }
             }
-            if (matchIndex > startIndex) {
-                append(text.substring(startIndex, matchIndex))
-            }
-            val matchEnd = (matchIndex + query.length).coerceAtMost(text.length)
-            if (matchEnd <= matchIndex) break
-            withStyle(
-                SpanStyle(
-                    background = highlightBackground,
-                    color = highlightTextColor,
-                    fontWeight = FontWeight.SemiBold
+        }
+
+        if (hasQuery) {
+            val needle = query!!
+            var startIndex = 0
+            while (startIndex < text.length) {
+                val matchIndex = text.indexOf(needle, startIndex, ignoreCase = true)
+                if (matchIndex == -1) break
+                val matchEnd = (matchIndex + needle.length).coerceAtMost(text.length)
+                if (matchEnd <= matchIndex) break
+                addStyle(
+                    SpanStyle(
+                        background = highlightBackground,
+                        color = highlightTextColor,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    start = matchIndex,
+                    end = matchEnd
                 )
-            ) {
-                append(text.substring(matchIndex, matchEnd))
+                startIndex = matchEnd
             }
-            startIndex = matchEnd
         }
     }
 }
@@ -902,21 +1138,12 @@ private fun CaptionTextBlock(
     isCurrentSearchResult: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val activeHighlightBg = MaterialTheme.colorScheme.primary
-    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
-    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-
-    val annotatedText = remember(text, highlightQuery, isCurrentSearchResult, textColor, activeHighlightBg, activeHighlightFg, inactiveHighlightBg) {
-        buildHighlightedAnnotatedString(
-            text = text,
-            query = highlightQuery,
-            isCurrent = isCurrentSearchResult,
-            defaultColor = textColor,
-            activeHighlightBg = activeHighlightBg,
-            activeHighlightFg = activeHighlightFg,
-            inactiveHighlightBg = inactiveHighlightBg
-        )
-    }
+    val annotatedText = rememberRichMessageText(
+        text = text,
+        highlightQuery = highlightQuery,
+        isCurrentSearchResult = isCurrentSearchResult,
+        defaultColor = textColor
+    )
     Text(
         text = annotatedText,
         style = textStyle,
@@ -938,21 +1165,12 @@ private fun MediaCaptionFooter(
     isCurrentSearchResult: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val activeHighlightBg = MaterialTheme.colorScheme.primary
-    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
-    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-
-    val annotatedText = remember(text, highlightQuery, isCurrentSearchResult, textColor, activeHighlightBg, activeHighlightFg, inactiveHighlightBg) {
-        buildHighlightedAnnotatedString(
-            text = text,
-            query = highlightQuery,
-            isCurrent = isCurrentSearchResult,
-            defaultColor = textColor,
-            activeHighlightBg = activeHighlightBg,
-            activeHighlightFg = activeHighlightFg,
-            inactiveHighlightBg = inactiveHighlightBg
-        )
-    }
+    val annotatedText = rememberRichMessageText(
+        text = text,
+        highlightQuery = highlightQuery,
+        isCurrentSearchResult = isCurrentSearchResult,
+        defaultColor = textColor
+    )
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -977,20 +1195,22 @@ private fun MediaCaptionFooter(
                     bottom = MsgBubbleTokens.VisualMediaFooterMetaBottom
                 )
         )
-        Text(
-            text = formatMessageTime(msg.timestamp),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = metaColor,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(
-                    end = MsgBubbleTokens.VisualMediaFooterMetaEnd,
-                    bottom = MsgBubbleTokens.VisualMediaFooterMetaBottom
-                )
-        )
+        DisableSelection {
+            Text(
+                text = formatMessageTime(msg.timestamp),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = metaColor,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = MsgBubbleTokens.VisualMediaFooterMetaEnd,
+                        bottom = MsgBubbleTokens.VisualMediaFooterMetaBottom
+                    )
+            )
+        }
     }
 }
 
@@ -1008,21 +1228,12 @@ private fun MessageTextWithPinnedMeta(
     isCurrentSearchResult: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val activeHighlightBg = MaterialTheme.colorScheme.primary
-    val activeHighlightFg = MaterialTheme.colorScheme.onPrimary
-    val inactiveHighlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-
-    val annotatedText = remember(text, highlightQuery, isCurrentSearchResult, textColor, activeHighlightBg, activeHighlightFg, inactiveHighlightBg) {
-        buildHighlightedAnnotatedString(
-            text = text,
-            query = highlightQuery,
-            isCurrent = isCurrentSearchResult,
-            defaultColor = textColor,
-            activeHighlightBg = activeHighlightBg,
-            activeHighlightFg = activeHighlightFg,
-            inactiveHighlightBg = inactiveHighlightBg
-        )
-    }
+    val annotatedText = rememberRichMessageText(
+        text = text,
+        highlightQuery = highlightQuery,
+        isCurrentSearchResult = isCurrentSearchResult,
+        defaultColor = textColor
+    )
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val metaLabel = remember(msg.isEdited, msg.timestamp) { buildMessageMetaLabel(msg) }
@@ -1231,13 +1442,15 @@ internal fun MessageMetaContent(
             Spacer(modifier = Modifier.width(4.dp))
         }
 
-        Text(
-            text = metaLabel,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-            color = color
-        )
+        DisableSelection {
+            Text(
+                text = metaLabel,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.End,
+                color = color
+            )
+        }
     }
 }
 
@@ -1255,12 +1468,14 @@ internal fun MediaMetaBadge(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = formatMessageTime(msg.timestamp),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color.White
-        )
+        DisableSelection {
+            Text(
+                text = formatMessageTime(msg.timestamp),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White
+            )
+        }
     }
 }
 
@@ -1271,21 +1486,23 @@ private fun DetachedMediaMetaPill(
     contentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Text(
-        text = formatMessageTime(msg.timestamp),
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium
-        ),
-        color = contentColor,
-        modifier = modifier
-            .clip(RoundedCornerShape(MsgBubbleTokens.VisualMediaMetaCornerRadius))
-            .background(backgroundColor)
-            .padding(
-                horizontal = MsgBubbleTokens.VisualMediaMetaHorizontalPadding,
-                vertical = MsgBubbleTokens.VisualMediaMetaVerticalPadding
-            )
-    )
+    DisableSelection {
+        Text(
+            text = formatMessageTime(msg.timestamp),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = contentColor,
+            modifier = modifier
+                .clip(RoundedCornerShape(MsgBubbleTokens.VisualMediaMetaCornerRadius))
+                .background(backgroundColor)
+                .padding(
+                    horizontal = MsgBubbleTokens.VisualMediaMetaHorizontalPadding,
+                    vertical = MsgBubbleTokens.VisualMediaMetaVerticalPadding
+                )
+        )
+    }
 }
 
 /** Превью сообщения, на которое сделан ответ. */
@@ -1294,6 +1511,7 @@ private fun ReplyPreview(
     replyMessage: Message?,
     replySender: User?,
     isOutgoing: Boolean,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val accentColor = if (isOutgoing) {
@@ -1311,6 +1529,9 @@ private fun ReplyPreview(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(highlightColor)
+            .then(
+                if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+            )
             .padding(start = 8.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1322,31 +1543,33 @@ private fun ReplyPreview(
                 .background(accentColor)
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Column(
-            verticalArrangement = Arrangement.spacedBy(1.dp)
-        ) {
-            Text(
-                text = replySender.displayName(defaultName = "Reply"),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = accentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = replyMessage.replyPreviewText(),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    lineHeight = 16.sp
-                ),
-                color = if (isOutgoing) {
-                    MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        DisableSelection {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = replySender.displayName(defaultName = "Reply"),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = replyMessage.replyPreviewText(),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        lineHeight = 16.sp
+                    ),
+                    color = if (isOutgoing) {
+                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

@@ -201,6 +201,64 @@ class TelegramBotApiClient(
         return requireResultBoolean(parseApiResponse(json), "deleteMessage")
     }
 
+    /** Редактирует текст отправленного сообщения. */
+    suspend fun editMessageText(chatId: Long, messageId: Long, text: String): MessageDto {
+        val body = FormBody.Builder()
+            .add("chat_id", chatId.toString())
+            .add("message_id", messageId.toString())
+            .add("text", text)
+            .build()
+
+        val json = postJson("editMessageText", body)
+        return parseMessage(requireResultObject(parseApiResponse(json), "editMessageText"))
+    }
+
+    /** Редактирует подпись медиасообщения. */
+    suspend fun editMessageCaption(chatId: Long, messageId: Long, caption: String): MessageDto {
+        val body = FormBody.Builder()
+            .add("chat_id", chatId.toString())
+            .add("message_id", messageId.toString())
+            .add("caption", caption)
+            .build()
+
+        val json = postJson("editMessageCaption", body)
+        return parseMessage(requireResultObject(parseApiResponse(json), "editMessageCaption"))
+    }
+
+    /** Пересылает сообщение в указанный чат. */
+    suspend fun forwardMessage(chatId: Long, fromChatId: Long, messageId: Long): MessageDto {
+        val body = FormBody.Builder()
+            .add("chat_id", chatId.toString())
+            .add("from_chat_id", fromChatId.toString())
+            .add("message_id", messageId.toString())
+            .build()
+
+        val json = postJson("forwardMessage", body)
+        return parseMessage(requireResultObject(parseApiResponse(json), "forwardMessage"))
+    }
+
+    /** Закрепляет сообщение в чате. */
+    suspend fun pinChatMessage(chatId: Long, messageId: Long): Boolean {
+        val body = FormBody.Builder()
+            .add("chat_id", chatId.toString())
+            .add("message_id", messageId.toString())
+            .build()
+
+        val json = postJson("pinChatMessage", body)
+        return requireResultBoolean(parseApiResponse(json), "pinChatMessage")
+    }
+
+    /** Открепляет сообщение в чате. */
+    suspend fun unpinChatMessage(chatId: Long, messageId: Long? = null): Boolean {
+        val builder = FormBody.Builder()
+            .add("chat_id", chatId.toString())
+        if (messageId != null) {
+            builder.add("message_id", messageId.toString())
+        }
+        val json = postJson("unpinChatMessage", builder.build())
+        return requireResultBoolean(parseApiResponse(json), "unpinChatMessage")
+    }
+
     /** Возвращает сведения о текущем боте для проверки токена. */
     suspend fun getMe(): UserDto {
         val httpUrl = buildMethodUrl(method = "getMe", queryParams = emptyMap())
@@ -681,7 +739,8 @@ class TelegramBotApiClient(
             firstName = json.optString("first_name").takeIf { it.isNotBlank() },
             lastName = json.optString("last_name").takeIf { it.isNotBlank() },
             description = json.optString("description").takeIf { it.isNotBlank() },
-            photo = json.optJSONObject("photo")?.let { parseChatPhoto(it) }
+            photo = json.optJSONObject("photo")?.let { parseChatPhoto(it) },
+            pinnedMessageId = json.optJSONObject("pinned_message")?.optLong("message_id")?.takeIf { it > 0L }
         )
     }
 

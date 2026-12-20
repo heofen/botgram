@@ -153,6 +153,50 @@ class HttpTelegramGateway(
         return apiClient.deleteMessage(chatId = chatId, messageId = messageId)
     }
 
+    override suspend fun editMessageText(
+        chatId: Long,
+        messageId: Long,
+        text: String
+    ): TelegramIncomingMessage {
+        return apiClient.editMessageText(
+            chatId = chatId,
+            messageId = messageId,
+            text = text
+        ).toIncomingMessage()
+    }
+
+    override suspend fun editMessageCaption(
+        chatId: Long,
+        messageId: Long,
+        caption: String
+    ): TelegramIncomingMessage {
+        return apiClient.editMessageCaption(
+            chatId = chatId,
+            messageId = messageId,
+            caption = caption
+        ).toIncomingMessage()
+    }
+
+    override suspend fun forwardMessage(
+        chatId: Long,
+        fromChatId: Long,
+        messageId: Long
+    ): TelegramIncomingMessage {
+        return apiClient.forwardMessage(
+            chatId = chatId,
+            fromChatId = fromChatId,
+            messageId = messageId
+        ).toIncomingMessage()
+    }
+
+    override suspend fun pinChatMessage(chatId: Long, messageId: Long): Boolean {
+        return apiClient.pinChatMessage(chatId = chatId, messageId = messageId)
+    }
+
+    override suspend fun unpinChatMessage(chatId: Long, messageId: Long?): Boolean {
+        return apiClient.unpinChatMessage(chatId = chatId, messageId = messageId)
+    }
+
     override suspend fun downloadFile(
         fileId: String,
         fileExtension: String,
@@ -363,6 +407,7 @@ private fun ChatDto.toTelegramChat(): TelegramChat {
         lastName = lastName,
         username = username,
         description = description,
+        pinnedMessageId = pinnedMessageId,
         lastMessageType = null,
         lastMessageText = null,
         lastMessageTime = null,

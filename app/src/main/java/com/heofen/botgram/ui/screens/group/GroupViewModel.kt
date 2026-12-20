@@ -82,6 +82,8 @@ data class GroupUiState(
     val replyToMessageId: Long? = null,
     val replyMessage: Message? = null,
     val replySender: User? = null,
+    val editingMessage: Message? = null,
+    val pinnedMessage: Message? = null,
     val pendingMedia: List<ComposerMediaItem> = emptyList()
 )
 
@@ -109,7 +111,9 @@ class GroupViewModel(
     @Volatile
     private var repliesPreloaded = false
     private var chatAvatarLoadRequested = false
+    private var chatInfoRefreshRequested = false
     private var tempMessageIdCounter = -1L
+    val allChats: Flow<List<com.heofen.botgram.database.tables.ChatListItem>> = chatRepository.getAllChats()
     private val _sendingMessages = MutableStateFlow<List<PendingMessageEntry>>(emptyList())
     val sendingMessages: StateFlow<List<PendingMessageEntry>> = _sendingMessages.asStateFlow()
 
@@ -333,7 +337,8 @@ class GroupViewModel(
                 it.copy(
                     replyToMessageId = message.messageId,
                     replyMessage = message,
-                    replySender = sender
+                    replySender = sender,
+                    editingMessage = null
                 )
             }
         }
@@ -349,8 +354,64 @@ class GroupViewModel(
         }
     }
 
+    fun startEditingMessage(message: Message) {
+        val initialText = if (message.type == MessageType.TEXT) {
+            message.text.orEmpty()
+        } else {
+            message.caption.orEmpty()
+        }
+        _uiState.update {
+            it.copy(
+                editingMessage = message,
+                messageText = initialText,
+                replyToMessageId = null,
+                replyMessage = null,
+                replySender = null
+            )
+        }
+    }
+
+    fun cancelEditingMessage() {
+        _uiState.update {
+            it.copy(
+                editingMessage = null,
+                messageText = ""
+            )
+        }
+    }
+
+    fun submitEditMessage(onResult: (Boolean) -> Unit = {}) {
+        val state = _uiState.value
+        val target = state.editingMessage ?: return
+        val newText = state.messageText.trim()
+        if (target.type == MessageType.TEXT && newText.isBlank()) return
+
+        _uiState.update { it.copy(editingMessage = null, messageText = "") }
+        viewModelScope.launch {
+            val updated = if (target.type == MessageType.TEXT) {
+                messageRepository.editMessageText(target.chatId, target.messageId, newText)
+            } else {
+                messageRepository.editMessageCaption(target.chatId, target.messageId, newText)
+            }
+            if (updated != null) {
+                replyMessageCache[updated.messageId] = updated
+                if (_uiState.value.pinnedMessage?.messageId == updated.messageId) {
+                    _uiState.update { it.copy(pinnedMessage = updated) }
+                }
+                refreshLastMessage(target.chatId)
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+        }
+    }
+
     fun sendMessage() {
         val state = _uiState.value
+        if (state.editingMessage != null) {
+            submitEditMessage()
+            return
+        }
         val text = state.messageText.trim()
         val replyToMessageId = state.replyToMessageId
         val pendingMedia = state.pendingMedia
@@ -675,6 +736,94 @@ class GroupViewModel(
         }
     }
 
+    fun deleteMessagesForMe(messages: List<Message>) {
+        if (messages.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                messages.distinctBy { it.messageId }.forEach { msg ->
+                    messageRepository.deleteMessageForMe(msg.chatId, msg.messageId)
+                }
+                refreshLastMessage()
+            } catch (e: Exception) {
+                Log.e("GroupViewModel", "Failed to delete selected messages locally", e)
+            }
+        }
+    }
+
+    fun deleteMessagesForEveryone(messages: List<Message>) {
+        if (messages.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                var deletedAny = false
+                messages.distinctBy { it.messageId }.forEach { msg ->
+                    val deleted = messageRepository.deleteMessageForEveryone(
+                        chatId = msg.chatId,
+                        messageId = msg.messageId
+                    )
+                    if (deleted) deletedAny = true
+                }
+                if (deletedAny) {
+                    refreshLastMessage()
+                }
+            } catch (e: Exception) {
+                Log.e("GroupViewModel", "Failed to delete selected messages for everyone", e)
+            }
+        }
+    }
+
+    suspend fun findMessageById(messageId: Long): Message? {
+        return replyMessageCache[messageId] ?: messageRepository.getMessage(chatId, messageId)?.also {
+            replyMessageCache[messageId] = it
+        }
+    }
+
+    fun forwardMessages(
+        targetChatId: Long,
+        messages: List<Message>,
+        onResult: (Int) -> Unit
+    ) {
+        if (messages.isEmpty()) {
+            onResult(0)
+            return
+        }
+        val ordered = messages.distinctBy { it.messageId }.sortedBy { it.timestamp }
+        viewModelScope.launch {
+            var forwardedCount = 0
+            for (msg in ordered) {
+                val result = messageRepository.forwardMessage(
+                    targetChatId = targetChatId,
+                    fromChatId = msg.chatId,
+                    messageId = msg.messageId
+                )
+                if (result != null) forwardedCount++
+            }
+            if (forwardedCount > 0) {
+                refreshLastMessage(targetChatId)
+            }
+            onResult(forwardedCount)
+        }
+    }
+
+    fun pinMessage(message: Message, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val pinned = chatRepository.pinMessage(chatId, message.messageId)
+            if (pinned) {
+                _uiState.update { it.copy(pinnedMessage = message) }
+            }
+            onResult(pinned)
+        }
+    }
+
+    fun unpinMessage(messageId: Long? = null, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val unpinned = chatRepository.unpinMessage(chatId, messageId)
+            if (unpinned) {
+                _uiState.update { it.copy(pinnedMessage = null) }
+            }
+            onResult(unpinned)
+        }
+    }
+
     /** Подписывается на чат. */
     private fun observeGroupData() {
         viewModelScope.launch {
@@ -682,10 +831,33 @@ class GroupViewModel(
                 chatRepository.observeById(chatId).collect { chat ->
                     _uiState.update { it.copy(chat = chat, isLoading = false) }
 
-                    if (chat != null && !chatAvatarLoadRequested) {
-                        chatAvatarLoadRequested = true
-                        launch(Dispatchers.IO) {
-                            chatRepository.loadAvatarIfMissing(chatId)
+                    if (chat != null) {
+                        if (!chatAvatarLoadRequested) {
+                            chatAvatarLoadRequested = true
+                            launch(Dispatchers.IO) {
+                                chatRepository.loadAvatarIfMissing(chatId)
+                            }
+                        }
+                        if (!chatInfoRefreshRequested) {
+                            chatInfoRefreshRequested = true
+                            launch(Dispatchers.IO) {
+                                chatRepository.refreshChatInfo(chatId)
+                            }
+                        }
+                        val pinnedId = chat.pinnedMessageId
+                        if (pinnedId == null) {
+                            if (_uiState.value.pinnedMessage != null) {
+                                _uiState.update { it.copy(pinnedMessage = null) }
+                            }
+                        } else if (_uiState.value.pinnedMessage?.messageId != pinnedId) {
+                            launch(Dispatchers.IO) {
+                                val pinned = findMessageById(pinnedId)
+                                _uiState.update { state ->
+                                    if (state.chat?.pinnedMessageId == pinnedId) {
+                                        state.copy(pinnedMessage = pinned)
+                                    } else state
+                                }
+                            }
                         }
                     }
                 }
@@ -693,11 +865,11 @@ class GroupViewModel(
         }
     }
 
-    /** Пересчитывает summary последнего сообщения после удаления из истории. */
-    private suspend fun refreshLastMessage() {
-        val lastMessage = messageRepository.getLastMessage(chatId)
+    /** Пересчитывает summary последнего сообщения после изменений в истории. */
+    private suspend fun refreshLastMessage(targetChatId: Long = chatId) {
+        val lastMessage = messageRepository.getLastMessage(targetChatId)
         chatRepository.updateLastMessage(
-            chatId = chatId,
+            chatId = targetChatId,
             type = lastMessage?.type,
             text = lastMessage?.text ?: lastMessage?.caption,
             time = lastMessage?.timestamp,

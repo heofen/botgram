@@ -50,7 +50,8 @@ data class ChatDto(
     val firstName: String?,
     val lastName: String?,
     val description: String?,
-    val photo: ChatPhotoDto?
+    val photo: ChatPhotoDto?,
+    val pinnedMessageId: Long? = null
 )
 
 /** DTO пользователя Telegram. */

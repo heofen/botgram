@@ -137,6 +137,89 @@ class MessageRepository(
         }
     }
 
+    suspend fun editMessageText(chatId: Long, messageId: Long, newText: String): Message? {
+        return try {
+            val edited = gateway.editMessageText(
+                chatId = chatId,
+                messageId = messageId,
+                text = newText
+            )
+            val editedAt = edited.editedAt ?: System.currentTimeMillis()
+            messageDao.updateMessage(
+                chatId = chatId,
+                messageId = messageId,
+                text = edited.text ?: newText,
+                caption = edited.caption,
+                isEdited = true,
+                editedAt = editedAt
+            )
+            messageDao.getMessage(chatId, messageId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("MessageRepository", "Error editing message text: ${e.message}", e)
+            null
+        }
+    }
+
+    suspend fun editMessageCaption(chatId: Long, messageId: Long, newCaption: String): Message? {
+        return try {
+            val edited = gateway.editMessageCaption(
+                chatId = chatId,
+                messageId = messageId,
+                caption = newCaption
+            )
+            val existing = messageDao.getMessage(chatId, messageId)
+            val editedAt = edited.editedAt ?: System.currentTimeMillis()
+            messageDao.updateMessage(
+                chatId = chatId,
+                messageId = messageId,
+                text = existing?.text ?: edited.text,
+                caption = edited.caption ?: newCaption,
+                isEdited = true,
+                editedAt = editedAt
+            )
+            messageDao.getMessage(chatId, messageId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("MessageRepository", "Error editing message caption: ${e.message}", e)
+            null
+        }
+    }
+
+    suspend fun forwardMessage(
+        targetChatId: Long,
+        fromChatId: Long,
+        messageId: Long
+    ): Message? {
+        return try {
+            val forwarded = gateway.forwardMessage(
+                chatId = targetChatId,
+                fromChatId = fromChatId,
+                messageId = messageId
+            )
+            val existingSource = messageDao.getMessage(fromChatId, messageId)
+            val dbMessage = forwarded.toDbMessage(
+                isOutgoing = true,
+                readStatus = true
+            ).let { msg ->
+                if (msg.fileLocalPath == null && existingSource?.fileLocalPath != null) {
+                    msg.copy(fileLocalPath = existingSource.fileLocalPath)
+                } else {
+                    msg
+                }
+            }
+            messageDao.insert(dbMessage)
+            dbMessage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("MessageRepository", "Error forwarding message: ${e.message}", e)
+            null
+        }
+    }
+
     suspend fun fileExists(fileUniqueId: String): Boolean =
         messageDao.fileExists(fileUniqueId)
 

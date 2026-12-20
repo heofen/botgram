@@ -20,6 +20,7 @@ data class Chat(
     val lastName: String?,
     val username: String?,
     val description: String? = null,
+    val pinnedMessageId: Long? = null,
 
     val lastMessageType: MessageType?,
     val lastMessageText: String?,

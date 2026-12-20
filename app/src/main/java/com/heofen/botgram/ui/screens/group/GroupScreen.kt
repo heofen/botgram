@@ -16,8 +16,11 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -48,9 +51,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
@@ -64,18 +74,28 @@ import com.heofen.botgram.R
 import com.heofen.botgram.database.tables.Message
 import com.heofen.botgram.ui.components.AttachmentGalleryItem
 import com.heofen.botgram.ui.components.AttachmentSheet
+import com.heofen.botgram.ui.components.ForwardChatSheet
 import com.heofen.botgram.ui.components.GroupScreenBar
+import com.heofen.botgram.ui.components.LocalMessageHashtagClick
+import com.heofen.botgram.ui.components.MessageActionsHelper
 import com.heofen.botgram.ui.components.MessageDateDivider
+import com.heofen.botgram.ui.components.MessageDetailsDialog
+import com.heofen.botgram.ui.components.MessageFocusOverlay
+import com.heofen.botgram.ui.components.MessageFocusTarget
 import com.heofen.botgram.ui.components.MessageInput
 import com.heofen.botgram.ui.components.MediaGroupBubble
 import com.heofen.botgram.ui.components.MsgBubble
 import com.heofen.botgram.ui.components.MsgBubbleClusterPosition
+import com.heofen.botgram.ui.components.PinnedMessageBanner
+import com.heofen.botgram.ui.components.SelectionBottomBar
+import com.heofen.botgram.ui.components.SelectionTopBar
 import com.heofen.botgram.ui.components.rememberVideoNotePlaybackState
 import com.heofen.botgram.ui.components.rememberVoiceMessagePlaybackState
 import androidx.compose.ui.platform.LocalConfiguration
 import com.heofen.botgram.ui.theme.BotgramTheme
 import com.heofen.botgram.ui.theme.botgramBackdropSource
 import com.heofen.botgram.ui.theme.rememberBotgramBackdrop
+import com.heofen.botgram.utils.PerfProfilerState
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -84,6 +104,7 @@ import androidx.core.os.CancellationSignal
 import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -92,6 +113,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /** Экран переписки: история сообщений, поле ввода и действия над сообщениями. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GroupScreen(
     viewModel: GroupViewModel,
@@ -175,7 +197,10 @@ fun GroupScreen(
         }
     }
     val backdrop = rememberBotgramBackdrop()
+    val liquidGlassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
+    var focusOverlayProgress by remember { mutableFloatStateOf(0f) }
     val context = LocalContext.current
+    val hapticFeedback = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val voicePlaybackState = rememberVoiceMessagePlaybackState()
     val videoNotePlaybackState = rememberVideoNotePlaybackState(
@@ -190,8 +215,102 @@ fun GroupScreen(
     val bubbleAvailableWidth = remember(configuration.screenWidthDp, horizontalContentPadding) {
         (configuration.screenWidthDp.dp - horizontalContentPadding * 2).coerceAtLeast(0.dp)
     }
-    var actionMessage by remember { mutableStateOf<Message?>(null) }
+    val messageBounds = remember { mutableMapOf<String, Rect>() }
+    var focusedMessage by remember { mutableStateOf<MessageFocusTarget?>(null) }
+    var detailsTarget by remember { mutableStateOf<MessageFocusTarget?>(null) }
     var deleteMessage by remember { mutableStateOf<Message?>(null) }
+    var deleteBatchMessages by remember { mutableStateOf<List<Message>?>(null) }
+    var forwardMessages by remember { mutableStateOf<List<Message>?>(null) }
+    val allChats by viewModel.allChats.collectAsState(initial = emptyList())
+    var selectedItems by remember { mutableStateOf<Map<String, List<Message>>>(emptyMap()) }
+    val isSelectionMode = selectedItems.isNotEmpty()
+    var pendingReplyJumpTarget by remember { mutableStateOf<Message?>(null) }
+    var highlightedReplyMessageId by remember { mutableStateOf<Long?>(null) }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedItems = emptyMap()
+    }
+
+    LaunchedEffect(highlightedReplyMessageId) {
+        if (highlightedReplyMessageId != null) {
+            delay(1800)
+            highlightedReplyMessageId = null
+        }
+    }
+
+    fun jumpToMessage(messageId: Long) {
+        coroutineScope.launch {
+            val snapshot = lazyPagingItems.itemSnapshotList
+            val existingIdx = findMessageItemIndex(snapshot, messageId)
+            if (existingIdx != -1) {
+                pendingReplyJumpTarget = null
+                listState.animateScrollToItem(sendingMessages.size + existingIdx)
+                highlightedReplyMessageId = messageId
+                return@launch
+            }
+            val target = viewModel.findMessageById(messageId)
+            if (target == null) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.message_reply_not_found),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            pendingReplyJumpTarget = target
+            val oldestLoaded = (snapshot.lastOrNull { it is MessageUiModel.MessageItem } as? MessageUiModel.MessageItem)?.message
+            val isOlder = oldestLoaded != null && (
+                target.timestamp < oldestLoaded.timestamp ||
+                    (target.timestamp == oldestLoaded.timestamp && target.messageId < oldestLoaded.messageId)
+                )
+            if (isOlder && snapshot.isNotEmpty() && !lazyPagingItems.loadState.append.endOfPaginationReached) {
+                listState.animateScrollToItem(sendingMessages.size + snapshot.size - 1)
+            } else {
+                pendingReplyJumpTarget = null
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.message_reply_not_found),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    LaunchedEffect(lazyPagingItems.itemCount, lazyPagingItems.loadState.append, pendingReplyJumpTarget) {
+        val target = pendingReplyJumpTarget ?: return@LaunchedEffect
+        val snapshot = lazyPagingItems.itemSnapshotList
+        val itemIndex = findMessageItemIndex(snapshot, target.messageId)
+        if (itemIndex != -1) {
+            pendingReplyJumpTarget = null
+            listState.animateScrollToItem(sendingMessages.size + itemIndex)
+            highlightedReplyMessageId = target.messageId
+        } else if (lazyPagingItems.itemCount > 0 && lazyPagingItems.loadState.append !is LoadState.Loading) {
+            val oldestLoaded = (snapshot.lastOrNull { it is MessageUiModel.MessageItem } as? MessageUiModel.MessageItem)?.message
+            val isOlder = oldestLoaded != null && (
+                target.timestamp < oldestLoaded.timestamp ||
+                    (target.timestamp == oldestLoaded.timestamp && target.messageId < oldestLoaded.messageId)
+                )
+            if (isOlder && !lazyPagingItems.loadState.append.endOfPaginationReached) {
+                listState.animateScrollToItem(sendingMessages.size + snapshot.size - 1)
+            } else {
+                pendingReplyJumpTarget = null
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.message_reply_not_found),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun toggleItemSelection(itemKey: String, messages: List<Message>) {
+        selectedItems = if (selectedItems.containsKey(itemKey)) {
+            selectedItems - itemKey
+        } else {
+            selectedItems + (itemKey to messages)
+        }
+    }
+
     var attachmentSheetVisible by remember { mutableStateOf(false) }
     var composerHeightPx by remember { mutableStateOf(0) }
     var hasMediaPermission by remember { mutableStateOf(context.hasMediaAccessPermission()) }
@@ -284,11 +403,36 @@ fun GroupScreen(
         }
     }
 
+    CompositionLocalProvider(
+        LocalMessageHashtagClick provides { tag ->
+            selectedItems = emptyMap()
+            viewModel.toggleSearch(true)
+            viewModel.onSearchQueryChange(tag)
+        }
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        val shouldBlurChat = liquidGlassEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            focusOverlayProgress > 0.001f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .then(
+                    if (shouldBlurChat) {
+                        Modifier.blur(
+                            radius = 22.dp * focusOverlayProgress,
+                            edgeTreatment = BlurredEdgeTreatment.Rectangle
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
         val isInitialLoading = (uiState.isLoading || (lazyPagingItems.loadState.refresh is LoadState.Loading && lazyPagingItems.itemCount == 0)) && sendingMessages.isEmpty()
         val isRefreshError = lazyPagingItems.loadState.refresh is LoadState.Error && lazyPagingItems.itemCount == 0 && sendingMessages.isEmpty()
         val composerHeight = with(density) { composerHeightPx.toDp() }
@@ -335,7 +479,8 @@ fun GroupScreen(
             val layoutDirection = LocalLayoutDirection.current
 
             val statusBarPadding = WindowInsets.statusBars.asPaddingValues()
-            val topContentPadding = statusBarPadding.calculateTopPadding() + 64.dp
+            val topContentPadding = statusBarPadding.calculateTopPadding() +
+                if (uiState.pinnedMessage != null) 122.dp else 64.dp
 
             if (lazyPagingItems.loadState.refresh is LoadState.NotLoading && lazyPagingItems.itemCount == 0 && sendingMessages.isEmpty()) {
                 Box(
@@ -352,6 +497,9 @@ fun GroupScreen(
                 }
             }
 
+            val listStartPadding = statusBarPadding.calculateStartPadding(layoutDirection) + horizontalContentPadding
+            val listEndPadding = statusBarPadding.calculateEndPadding(layoutDirection) + horizontalContentPadding
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -361,9 +509,7 @@ fun GroupScreen(
                 reverseLayout = true,
                 contentPadding = PaddingValues(
                     top = topContentPadding + 8.dp,
-                    bottom = animatedBottomPadding + 36.dp,
-                    start = statusBarPadding.calculateStartPadding(layoutDirection) + horizontalContentPadding,
-                    end = statusBarPadding.calculateEndPadding(layoutDirection) + horizontalContentPadding
+                    bottom = animatedBottomPadding + 36.dp
                 )
             ) {
                 items(
@@ -386,7 +532,10 @@ fun GroupScreen(
                         availableWidth = bubbleAvailableWidth,
                         replyToMessage = replyTo,
                         replySender = replySender,
-                        modifier = swipeModifier,
+                        modifier = swipeModifier.padding(
+                            start = listStartPadding,
+                            end = listEndPadding
+                        ),
                         isPersonalMsg = isPersonalChat,
                         showAvatar = false,
                         showSenderName = false,
@@ -453,7 +602,6 @@ fun GroupScreen(
 
                             val showAvatar = !isPersonalChat && !message.isOutgoing && clusterPosition != MsgBubbleClusterPosition.Top && clusterPosition != MsgBubbleClusterPosition.Middle
                             val showSenderName = !isPersonalChat && !message.isOutgoing && clusterPosition != MsgBubbleClusterPosition.Bottom && clusterPosition != MsgBubbleClusterPosition.Middle
-                            val itemSpacing = if (isGroupedWithOlder) 2.dp else 12.dp
 
                             val onReplyAction = remember(message.messageId) {
                                 { viewModel.selectReplyMessage(message) }
@@ -468,58 +616,144 @@ fun GroupScreen(
                             val avatarClick = remember(senderId, onUserProfileClick) {
                                 senderId?.let { userId -> { onUserProfileClick(userId) } }
                             }
-                            val onBubbleClick = remember(message.messageId) {
-                                { actionMessage = message }
-                            }
-                            val onSingleMediaClick = remember(message.messageId, onMediaClick) {
-                                { onMediaClick(message.messageId) }
-                            }
+                            val itemKey = "msg_${message.chatId}_${message.messageId}"
+                            val isFocused = focusedMessage?.key == itemKey
+                            val isSelected = selectedItems.containsKey(itemKey)
+                            val itemMessages = item.mediaGroupMessages ?: listOf(message)
                             val trimmedHighlightQuery = if (isSearchActive) {
                                 searchQuery.trim().takeIf { it.isNotEmpty() }
                             } else {
                                 null
                             }
-
-                            if (item.mediaGroupMessages != null) {
-                                MediaGroupBubble(
-                                    messages = item.mediaGroupMessages,
-                                    sender = sender,
-                                    availableWidth = bubbleAvailableWidth,
-                                    modifier = swipeModifier,
-                                    isPersonalMsg = isPersonalChat,
-                                    showAvatar = showAvatar,
-                                    showSenderName = showSenderName,
-                                    clusterPosition = clusterPosition,
-                                    onAvatarClick = avatarClick,
-                                    onClick = onBubbleClick,
-                                    onMediaClick = onMediaClick,
-                                    highlightQuery = trimmedHighlightQuery,
-                                    isCurrentSearchResult = (focusedMessageId != null && item.mediaGroupMessages.any { it.messageId == focusedMessageId })
-                                )
+                            val activeHighlightId = highlightedReplyMessageId ?: focusedMessageId
+                            val isCurrentSearchMatch = if (item.mediaGroupMessages != null) {
+                                activeHighlightId != null && item.mediaGroupMessages.any { it.messageId == activeHighlightId }
                             } else {
-                                MsgBubble(
-                                    msg = message,
-                                    sender = sender,
-                                    availableWidth = bubbleAvailableWidth,
-                                    replyToMessage = item.replyToMessage,
-                                    replySender = replySender,
-                                    modifier = swipeModifier,
-                                    isPersonalMsg = isPersonalChat,
-                                    showAvatar = showAvatar,
-                                    showSenderName = showSenderName,
-                                    clusterPosition = clusterPosition,
-                                    voicePlaybackState = voicePlaybackState,
-                                    videoNotePlaybackState = videoNotePlaybackState,
-                                    onAvatarClick = avatarClick,
-                                    onClick = onBubbleClick,
-                                    onMediaClick = onSingleMediaClick,
-                                    sendStatus = item.sendStatus,
-                                    highlightQuery = trimmedHighlightQuery,
-                                    isCurrentSearchResult = (message.messageId == focusedMessageId)
-                                )
+                                message.messageId == activeHighlightId
+                            }
+                            val onToggleSelection = remember(itemKey, itemMessages) {
+                                { toggleItemSelection(itemKey, itemMessages) }
+                            }
+                            val onOpenFocusMenu = remember(
+                                itemKey,
+                                item,
+                                sender,
+                                replySender,
+                                isPersonalChat,
+                                showAvatar,
+                                showSenderName,
+                                clusterPosition,
+                                trimmedHighlightQuery,
+                                isCurrentSearchMatch
+                            ) {
+                                {
+                                    val bounds = messageBounds[itemKey] ?: Rect.Zero
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    focusedMessage = MessageFocusTarget(
+                                        key = itemKey,
+                                        message = message,
+                                        mediaGroupMessages = item.mediaGroupMessages,
+                                        sender = sender,
+                                        replyToMessage = item.replyToMessage,
+                                        replySender = replySender,
+                                        isPersonalMsg = isPersonalChat,
+                                        showAvatar = showAvatar,
+                                        showSenderName = showSenderName,
+                                        clusterPosition = clusterPosition,
+                                        sendStatus = item.sendStatus,
+                                        highlightQuery = trimmedHighlightQuery,
+                                        isCurrentSearchResult = isCurrentSearchMatch,
+                                        boundsInRoot = bounds
+                                    )
+                                }
+                            }
+                            val onRowLongClick = if (isSelectionMode) onToggleSelection else onOpenFocusMenu
+                            val onRowClick: (() -> Unit)? = if (isSelectionMode) onToggleSelection else null
+                            val onReplyJump = remember(message.replyMsgId) {
+                                message.replyMsgId?.let { replyId -> { jumpToMessage(replyId) } }
+                            }
+                            val topGap = if (isGroupedWithOlder) 1.dp else 6.dp
+                            val bottomGap = if (isGroupedWithNewer) 1.dp else 6.dp
+                            val rowInteractionSource = remember(itemKey) { MutableInteractionSource() }
+                            val rowSelectionBg = if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            } else {
+                                androidx.compose.ui.graphics.Color.Transparent
+                            }
+                            val bubbleModifier = (if (isSelectionMode) Modifier else swipeModifier)
+                                .onGloballyPositioned { coords ->
+                                    messageBounds[itemKey] = coords.boundsInRoot()
+                                }
+                                .graphicsLayer {
+                                    alpha = if (isFocused) 0f else 1f
+                                }
+                            val onSingleMediaClick = remember(message.messageId, onMediaClick) {
+                                { onMediaClick(message.messageId) }
                             }
 
-                            Spacer(modifier = Modifier.height(itemSpacing))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(rowSelectionBg)
+                                    .combinedClickable(
+                                        interactionSource = rowInteractionSource,
+                                        indication = null,
+                                        onClick = { onRowClick?.invoke() },
+                                        onLongClick = onRowLongClick
+                                    )
+                                    .padding(
+                                        start = listStartPadding,
+                                        end = listEndPadding,
+                                        top = topGap,
+                                        bottom = bottomGap
+                                    )
+                            ) {
+                                if (item.mediaGroupMessages != null) {
+                                    MediaGroupBubble(
+                                        messages = item.mediaGroupMessages,
+                                        sender = sender,
+                                        availableWidth = bubbleAvailableWidth,
+                                        modifier = bubbleModifier,
+                                        isPersonalMsg = isPersonalChat,
+                                        showAvatar = showAvatar,
+                                        showSenderName = showSenderName,
+                                        clusterPosition = clusterPosition,
+                                        onAvatarClick = avatarClick,
+                                        onClick = onRowClick,
+                                        onLongClick = onRowLongClick,
+                                        onMediaClick = onMediaClick,
+                                        highlightQuery = trimmedHighlightQuery,
+                                        isCurrentSearchResult = isCurrentSearchMatch,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSelected
+                                    )
+                                } else {
+                                    MsgBubble(
+                                        msg = message,
+                                        sender = sender,
+                                        availableWidth = bubbleAvailableWidth,
+                                        replyToMessage = item.replyToMessage,
+                                        replySender = replySender,
+                                        modifier = bubbleModifier,
+                                        isPersonalMsg = isPersonalChat,
+                                        showAvatar = showAvatar,
+                                        showSenderName = showSenderName,
+                                        clusterPosition = clusterPosition,
+                                        voicePlaybackState = voicePlaybackState,
+                                        videoNotePlaybackState = videoNotePlaybackState,
+                                        onAvatarClick = avatarClick,
+                                        onClick = onRowClick,
+                                        onLongClick = onRowLongClick,
+                                        onReplyClick = onReplyJump,
+                                        onMediaClick = onSingleMediaClick,
+                                        sendStatus = item.sendStatus,
+                                        highlightQuery = trimmedHighlightQuery,
+                                        isCurrentSearchResult = isCurrentSearchMatch,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSelected
+                                    )
+                                }
+                            }
                         }
                         is MessageUiModel.DateHeader -> {
                             MessageDateDivider(timestamp = item.timestamp)
@@ -604,27 +838,63 @@ fun GroupScreen(
             }
         }
 
-        uiState.chat?.let { chat ->
-            GroupScreenBar(
-                chat = chat,
+        if (isSelectionMode) {
+            SelectionTopBar(
+                selectedCount = selectedItems.size,
                 backdrop = backdrop,
-                isSearchActive = isSearchActive,
-                searchQuery = searchQuery,
-                searchResultCount = searchResults.size,
-                currentSearchIndex = currentSearchIndex,
-                onSearchQueryChange = viewModel::onSearchQueryChange,
-                onSearchToggle = viewModel::toggleSearch,
-                onPrevSearchResult = viewModel::prevSearchResult,
-                onNextSearchResult = viewModel::nextSearchResult,
-                onBackClick = onBackClick,
-                onAvatarClick = {
-                    onChatProfileClick(chat.id)
-                }
+                onCancelClick = { selectedItems = emptyMap() }
             )
+        } else {
+            uiState.chat?.let { chat ->
+                GroupScreenBar(
+                    chat = chat,
+                    backdrop = backdrop,
+                    isSearchActive = isSearchActive,
+                    searchQuery = searchQuery,
+                    searchResultCount = searchResults.size,
+                    currentSearchIndex = currentSearchIndex,
+                    onSearchQueryChange = viewModel::onSearchQueryChange,
+                    onSearchToggle = viewModel::toggleSearch,
+                    onPrevSearchResult = viewModel::prevSearchResult,
+                    onNextSearchResult = viewModel::nextSearchResult,
+                    onBackClick = onBackClick,
+                    onAvatarClick = {
+                        onChatProfileClick(chat.id)
+                    }
+                )
+            }
         }
 
         AnimatedVisibility(
-            visible = !isSearchActive,
+            visible = uiState.pinnedMessage != null && !isSearchActive && !isSelectionMode,
+            enter = fadeIn(animationSpec = tween(180)) + slideInVertically(initialOffsetY = { -it / 2 }),
+            exit = fadeOut(animationSpec = tween(140)) + slideOutVertically(targetOffsetY = { -it / 2 }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 66.dp, start = 16.dp, end = 16.dp)
+        ) {
+            uiState.pinnedMessage?.let { pinned ->
+                PinnedMessageBanner(
+                    message = pinned,
+                    backdrop = backdrop,
+                    onClick = { jumpToMessage(pinned.messageId) },
+                    onUnpinClick = {
+                        viewModel.unpinMessage(pinned.messageId) { ok ->
+                            val msgRes = if (ok) {
+                                R.string.message_unpin_success
+                            } else {
+                                R.string.message_unpin_failed
+                            }
+                            Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !isSearchActive && !isSelectionMode,
             enter = fadeIn(animationSpec = tween(200, delayMillis = 60)) + slideInVertically(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -647,7 +917,7 @@ fun GroupScreen(
         ) {
             MessageInput(
                 modifier = Modifier.onSizeChanged {
-                    if (it.height > 0 && !isSearchActive) {
+                    if (it.height > 0 && !isSearchActive && !isSelectionMode) {
                         composerHeightPx = it.height
                     }
                 },
@@ -655,6 +925,7 @@ fun GroupScreen(
                 backdrop = backdrop,
                 replyMessage = selectedReplyMessage,
                 replySender = selectedReplySender,
+                editingMessage = uiState.editingMessage,
                 pendingMedia = uiState.pendingMedia,
                 onTextChange = viewModel::onMessageChange,
                 onAttachmentClick = {
@@ -662,14 +933,83 @@ fun GroupScreen(
                     attachmentSheetVisible = true
                 },
                 onSendClick = {
-                    viewModel.sendMessage()
-                    coroutineScope.launch {
-                        listState.animateScrollToItem(0)
+                    if (uiState.editingMessage != null) {
+                        viewModel.submitEditMessage { ok ->
+                            if (!ok) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.message_edit_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    } else {
+                        viewModel.sendMessage()
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(0)
+                        }
                     }
                 },
                 onRemovePendingMedia = viewModel::removePendingMedia,
-                onCancelReply = viewModel::clearReplyMessage
+                onCancelReply = viewModel::clearReplyMessage,
+                onCancelEdit = viewModel::cancelEditingMessage
             )
+        }
+
+        AnimatedVisibility(
+            visible = isSelectionMode,
+            enter = fadeIn(animationSpec = tween(180)) + slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialOffsetY = { it }
+            ),
+            exit = fadeOut(animationSpec = tween(140)) + slideOutVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                targetOffsetY = { it }
+            ),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp, start = horizontalContentPadding, end = horizontalContentPadding)
+        ) {
+            val canCopySelection = remember(selectedItems) {
+                selectedItems.values.any { group ->
+                    val head = group.lastOrNull() ?: return@any false
+                    val groupList = group.takeIf { it.size > 1 }
+                    MessageActionsHelper.extractCopyableText(head, groupList) != null ||
+                        MessageActionsHelper.hasLocalMedia(head, groupList)
+                }
+            }
+            SelectionBottomBar(
+                canCopy = canCopySelection,
+                backdrop = backdrop,
+                onForwardClick = {
+                    forwardMessages = selectedItems.values.flatten()
+                },
+                onCopyClick = {
+                    val copied = MessageActionsHelper.copyMessagesToClipboard(
+                        context = context,
+                        groups = selectedItems.values.toList()
+                    )
+                    if (copied) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.profile_value_copied),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    selectedItems = emptyMap()
+                },
+                onDeleteClick = {
+                    deleteBatchMessages = selectedItems.values.flatten()
+                }
+            )
+        }
         }
 
         if (attachmentSheetVisible) {
@@ -711,13 +1051,141 @@ fun GroupScreen(
             )
         }
 
-        if (actionMessage != null) {
-            MessageActionsSheet(
-                onDismissRequest = { actionMessage = null },
-                onDeleteClick = {
-                    deleteMessage = actionMessage
-                    actionMessage = null
+        focusedMessage?.let { target ->
+            val isTargetPinned = uiState.chat?.pinnedMessageId == target.message.messageId
+            MessageFocusOverlay(
+                target = target,
+                isPinned = isTargetPinned,
+                availableWidth = bubbleAvailableWidth,
+                horizontalContentPadding = horizontalContentPadding,
+                voicePlaybackState = voicePlaybackState,
+                videoNotePlaybackState = videoNotePlaybackState,
+                onProgressChange = { focusOverlayProgress = it },
+                onReplyClick = { message ->
+                    viewModel.selectReplyMessage(message)
+                },
+                onEditClick = { message ->
+                    viewModel.startEditingMessage(message)
+                },
+                onForwardClick = { item ->
+                    forwardMessages = item.mediaGroupMessages ?: listOf(item.message)
+                },
+                onPinToggleClick = { message ->
+                    if (isTargetPinned) {
+                        viewModel.unpinMessage(message.messageId) { ok ->
+                            val msgRes = if (ok) {
+                                R.string.message_unpin_success
+                            } else {
+                                R.string.message_unpin_failed
+                            }
+                            Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        viewModel.pinMessage(message) { ok ->
+                            val msgRes = if (ok) {
+                                R.string.message_pin_success
+                            } else {
+                                R.string.message_pin_failed
+                            }
+                            Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onCopyClick = { item ->
+                    val copied = MessageActionsHelper.copyMessageToClipboard(
+                        context = context,
+                        message = item.message,
+                        mediaGroupMessages = item.mediaGroupMessages
+                    )
+                    if (copied) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.profile_value_copied),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onShareClick = { item ->
+                    val shared = MessageActionsHelper.shareMessage(
+                        context = context,
+                        message = item.message,
+                        mediaGroupMessages = item.mediaGroupMessages
+                    )
+                    if (!shared) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.message_share_unavailable),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onSaveClick = { item ->
+                    coroutineScope.launch {
+                        val saved = MessageActionsHelper.saveMediaToDevice(
+                            context = context,
+                            message = item.message,
+                            mediaGroupMessages = item.mediaGroupMessages
+                        )
+                        val msgRes = if (saved) {
+                            R.string.message_saved_success
+                        } else {
+                            R.string.message_saved_failed
+                        }
+                        Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDetailsClick = { item ->
+                    detailsTarget = item
+                },
+                onSelectClick = { item ->
+                    selectedItems = mapOf(
+                        item.key to (item.mediaGroupMessages ?: listOf(item.message))
+                    )
+                },
+                onReplyJumpClick = { replyId ->
+                    jumpToMessage(replyId)
+                },
+                onDeleteClick = { item ->
+                    if (item.mediaGroupMessages != null && item.mediaGroupMessages.size > 1) {
+                        deleteBatchMessages = item.mediaGroupMessages
+                    } else {
+                        deleteMessage = item.message
+                    }
+                },
+                onDismissFinished = {
+                    focusOverlayProgress = 0f
+                    focusedMessage = null
                 }
+            )
+        }
+
+        forwardMessages?.let { messagesToForward ->
+            ForwardChatSheet(
+                chats = allChats,
+                onDismissRequest = { forwardMessages = null },
+                onChatSelected = { targetChat ->
+                    forwardMessages = null
+                    selectedItems = emptyMap()
+                    viewModel.forwardMessages(
+                        targetChatId = targetChat.id,
+                        messages = messagesToForward
+                    ) { forwardedCount ->
+                        val msgRes = if (forwardedCount > 0) {
+                            R.string.forward_success
+                        } else {
+                            R.string.forward_failed
+                        }
+                        Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
+
+        detailsTarget?.let { target ->
+            MessageDetailsDialog(
+                message = target.message,
+                sender = target.sender,
+                onDismissRequest = { detailsTarget = null }
             )
         }
 
@@ -734,6 +1202,24 @@ fun GroupScreen(
                 }
             )
         }
+
+        deleteBatchMessages?.let { batch ->
+            DeleteMessageDialog(
+                title = stringResource(R.string.message_delete_selected_title, batch.distinctBy { it.messageId }.size),
+                onDismissRequest = { deleteBatchMessages = null },
+                onDeleteForMe = {
+                    viewModel.deleteMessagesForMe(batch)
+                    deleteBatchMessages = null
+                    selectedItems = emptyMap()
+                },
+                onDeleteForEveryone = {
+                    viewModel.deleteMessagesForEveryone(batch)
+                    deleteBatchMessages = null
+                    selectedItems = emptyMap()
+                }
+            )
+        }
+    }
     }
 }
 
@@ -1069,44 +1555,18 @@ private fun replySwipeModifier(onReply: () -> Unit): Modifier {
         }
 }
 
-/** Нижняя шторка с действиями над выбранным сообщением. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MessageActionsSheet(
-    onDismissRequest: () -> Unit,
-    onDeleteClick: () -> Unit
-) {
-    ModalBottomSheet(onDismissRequest = onDismissRequest) {
-        Text(
-            text = stringResource(R.string.message_actions_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-        )
-
-        ListItem(
-            headlineContent = {
-                Text(text = stringResource(R.string.message_action_delete))
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onDeleteClick)
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-    }
-}
-
 /** Диалог удаления сообщения с выбором локального или серверного удаления. */
 @Composable
 private fun DeleteMessageDialog(
     onDismissRequest: () -> Unit,
     onDeleteForMe: () -> Unit,
-    onDeleteForEveryone: () -> Unit
+    onDeleteForEveryone: () -> Unit,
+    title: String? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismissRequest,
         title = {
-            Text(text = stringResource(R.string.message_delete_title))
+            Text(text = title ?: stringResource(R.string.message_delete_title))
         },
         text = {
             Box(
@@ -1184,23 +1644,6 @@ private fun DeleteMessageDialog(
         dismissButton = {},
         confirmButton = {}
     )
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFFF3F5F7)
-@Composable
-private fun MessageActionsSheetPreview() {
-    BotgramTheme {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            MessageActionsSheet(
-                onDismissRequest = {},
-                onDeleteClick = {}
-            )
-        }
-    }
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFFF3F5F7)

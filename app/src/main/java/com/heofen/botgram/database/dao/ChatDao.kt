@@ -105,6 +105,10 @@ interface ChatDao {
     @Query("UPDATE chats SET description = :description WHERE id = :chatId")
     suspend fun updateDescription(chatId: Long, description: String?)
 
+    /** Сохраняет или сбрасывает идентификатор закреплённого сообщения. */
+    @Query("UPDATE chats SET pinnedMessageId = :messageId WHERE id = :chatId")
+    suspend fun updatePinnedMessage(chatId: Long, messageId: Long?)
+
     @Query(
         """
         SELECT

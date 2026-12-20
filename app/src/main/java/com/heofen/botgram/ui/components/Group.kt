@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonColors
@@ -132,12 +134,14 @@ fun MessageInput(
     backdrop: BotgramBackdrop,
     replyMessage: Message? = null,
     replySender: User? = null,
+    editingMessage: Message? = null,
     pendingMedia: List<ComposerMediaItem> = emptyList(),
     onTextChange: (String) -> Unit,
     onAttachmentClick: () -> Unit = {},
     onSendClick: () -> Unit,
     onRemovePendingMedia: (String) -> Unit = {},
-    onCancelReply: () -> Unit = {}
+    onCancelReply: () -> Unit = {},
+    onCancelEdit: () -> Unit = {}
 ) {
     val inputShape = RoundedCornerShape(30.dp)
     val textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -147,7 +151,12 @@ fun MessageInput(
     )
     val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
     val attachmentTint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-    val canSend = text.isNotBlank() || pendingMedia.isNotEmpty()
+    val isEditing = editingMessage != null
+    val canSend = if (isEditing) {
+        editingMessage.type != com.heofen.botgram.MessageType.TEXT || text.isNotBlank()
+    } else {
+        text.isNotBlank() || pendingMedia.isNotEmpty()
+    }
     val sendContainerColor = MaterialTheme.colorScheme.primary.copy(
         alpha = if (canSend) 1f else 0.42f
     )
@@ -169,13 +178,18 @@ fun MessageInput(
             .botgramLiquidGlass(backdrop = backdrop, shape = inputShape)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (replyMessage != null || pendingMedia.isNotEmpty()) {
+            if (editingMessage != null || replyMessage != null || pendingMedia.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 10.dp, top = 10.dp, end = 10.dp)
                 ) {
-                    if (replyMessage != null) {
+                    if (editingMessage != null) {
+                        EditComposerPreview(
+                            message = editingMessage,
+                            onCancelEdit = onCancelEdit
+                        )
+                    } else if (replyMessage != null) {
                         ReplyComposerPreview(
                             replyMessage = replyMessage,
                             replySender = replySender,
@@ -183,11 +197,11 @@ fun MessageInput(
                         )
                     }
 
-                    if (replyMessage != null && pendingMedia.isNotEmpty()) {
+                    if (!isEditing && replyMessage != null && pendingMedia.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
-                    if (pendingMedia.isNotEmpty()) {
+                    if (!isEditing && pendingMedia.isNotEmpty()) {
                         PendingMediaStrip(
                             items = pendingMedia,
                             onRemove = onRemovePendingMedia
@@ -207,7 +221,12 @@ fun MessageInput(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .fillMaxWidth()
-                        .padding(start = 60.dp, top = 10.dp, end = 60.dp, bottom = 10.dp)
+                        .padding(
+                            start = if (isEditing) 20.dp else 60.dp,
+                            top = 10.dp,
+                            end = 60.dp,
+                            bottom = 10.dp
+                        )
                         .wrapContentHeight()
                 ) {
                     if (text.isEmpty()) {
@@ -231,21 +250,23 @@ fun MessageInput(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 10.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onAttachmentClick),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_attachment_compose),
-                        contentDescription = stringResource(R.string.action_open_attachments),
-                        modifier = Modifier.size(28.dp),
-                        tint = attachmentTint
-                    )
+                if (!isEditing) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 10.dp, bottom = 10.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onAttachmentClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_attachment_compose),
+                            contentDescription = stringResource(R.string.action_open_attachments),
+                            modifier = Modifier.size(28.dp),
+                            tint = attachmentTint
+                        )
+                    }
                 }
 
                 Box(
@@ -258,12 +279,21 @@ fun MessageInput(
                         .clickable(enabled = canSend, onClick = onSendClick),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_message_input_send_arrow),
-                        contentDescription = stringResource(R.string.action_send),
-                        modifier = Modifier.size(20.dp),
-                        tint = sendIconColor
-                    )
+                    if (isEditing) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = stringResource(R.string.message_action_edit),
+                            modifier = Modifier.size(22.dp),
+                            tint = sendIconColor
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_message_input_send_arrow),
+                            contentDescription = stringResource(R.string.action_send),
+                            modifier = Modifier.size(20.dp),
+                            tint = sendIconColor
+                        )
+                    }
                 }
             }
         }
@@ -448,6 +478,65 @@ private fun ReplyComposerPreview(
             Icon(
                 imageVector = Icons.Default.Close,
                 contentDescription = stringResource(R.string.action_cancel_reply),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditComposerPreview(
+    message: Message,
+    onCancelEdit: () -> Unit
+) {
+    val accentColor = MaterialTheme.colorScheme.primary
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.24f))
+            .padding(start = 10.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Edit,
+            contentDescription = null,
+            tint = accentColor,
+            modifier = Modifier.size(18.dp)
+        )
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.message_edit_title),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = message.replyPreviewText(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        IconButton(
+            onClick = onCancelEdit,
+            colors = IconButtonDefaults.iconButtonColors(
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = stringResource(R.string.action_cancel_edit),
             )
         }
     }

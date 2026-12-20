@@ -80,11 +80,48 @@ class ChatRepository(
         }
     }
 
-    /** Синхронизирует полную информацию о чате (включая описание). */
+    /** Синхронизирует полную информацию о чате (включая описание и закреплённое сообщение). */
     suspend fun refreshChatInfo(chatId: Long) {
         val remoteChat = gateway.getChat(chatId) ?: return
         writeMutex.withLock {
             chatDao.updateDescription(chatId, remoteChat.description)
+            chatDao.updatePinnedMessage(chatId, remoteChat.pinnedMessageId)
+        }
+    }
+
+    /** Закрепляет сообщение через Telegram API и сохраняет его ID локально. */
+    suspend fun pinMessage(chatId: Long, messageId: Long): Boolean {
+        return try {
+            val pinned = gateway.pinChatMessage(chatId = chatId, messageId = messageId)
+            if (pinned) {
+                writeMutex.withLock {
+                    chatDao.updatePinnedMessage(chatId, messageId)
+                }
+            }
+            pinned
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("ChatRepository", "Failed to pin message $messageId in $chatId", e)
+            false
+        }
+    }
+
+    /** Открепляет сообщение через Telegram API и очищает локальный ID закрепления. */
+    suspend fun unpinMessage(chatId: Long, messageId: Long? = null): Boolean {
+        return try {
+            val unpinned = gateway.unpinChatMessage(chatId = chatId, messageId = messageId)
+            if (unpinned) {
+                writeMutex.withLock {
+                    chatDao.updatePinnedMessage(chatId, null)
+                }
+            }
+            unpinned
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("ChatRepository", "Failed to unpin message in $chatId", e)
+            false
         }
     }
 
@@ -133,7 +170,8 @@ class ChatRepository(
             avatarFileId = avatarFileId ?: current.avatarFileId,
             avatarFileUniqueId = avatarFileUniqueId ?: current.avatarFileUniqueId,
             avatarLocalPath = avatarLocalPath ?: current.avatarLocalPath,
-            description = description ?: current.description
+            description = description ?: current.description,
+            pinnedMessageId = pinnedMessageId ?: current.pinnedMessageId
         )
     }
 }

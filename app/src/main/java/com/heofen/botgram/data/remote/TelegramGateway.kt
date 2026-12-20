@@ -92,6 +92,21 @@ interface TelegramGateway {
     /** Пытается удалить сообщение через Telegram API. */
     suspend fun deleteMessage(chatId: Long, messageId: Long): Boolean
 
+    /** Редактирует текст отправленного сообщения. */
+    suspend fun editMessageText(chatId: Long, messageId: Long, text: String): TelegramIncomingMessage
+
+    /** Редактирует подпись медиасообщения. */
+    suspend fun editMessageCaption(chatId: Long, messageId: Long, caption: String): TelegramIncomingMessage
+
+    /** Пересылает сообщение в другой чат. */
+    suspend fun forwardMessage(chatId: Long, fromChatId: Long, messageId: Long): TelegramIncomingMessage
+
+    /** Закрепляет сообщение в чате. */
+    suspend fun pinChatMessage(chatId: Long, messageId: Long): Boolean
+
+    /** Открепляет сообщение в чате. */
+    suspend fun unpinChatMessage(chatId: Long, messageId: Long? = null): Boolean
+
     /** Скачивает произвольный файл Telegram и возвращает путь к нему в кеше. */
     suspend fun downloadFile(
         fileId: String,
