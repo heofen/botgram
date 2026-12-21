@@ -58,8 +58,9 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -216,14 +217,13 @@ fun GroupScreen(
     val bubbleAvailableWidth = remember(configuration.screenWidthDp, horizontalContentPadding) {
         (configuration.screenWidthDp.dp - horizontalContentPadding * 2).coerceAtLeast(0.dp)
     }
-    val messageBounds = remember { mutableMapOf<String, Rect>() }
+    val messageCoordinates = remember { mutableMapOf<String, LayoutCoordinates>() }
     var focusedMessage by remember { mutableStateOf<MessageFocusTarget?>(null) }
     var isFocusOverlayReady by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<MessageFocusTarget?>(null) }
     var deleteMessage by remember { mutableStateOf<Message?>(null) }
     var deleteBatchMessages by remember { mutableStateOf<List<Message>?>(null) }
     var forwardMessages by remember { mutableStateOf<List<Message>?>(null) }
-    val allChats by viewModel.allChats.collectAsState(initial = emptyList())
     var selectedItems by remember { mutableStateOf<Map<String, List<Message>>>(emptyMap()) }
     val isSelectionMode = selectedItems.isNotEmpty()
     var pendingReplyJumpTarget by remember { mutableStateOf<Message?>(null) }
@@ -405,12 +405,22 @@ fun GroupScreen(
         }
     }
 
-    CompositionLocalProvider(
-        LocalMessageHashtagClick provides { tag ->
+    val onHashtagClick = remember(viewModel) {
+        { tag: String ->
             selectedItems = emptyMap()
             viewModel.toggleSearch(true)
             viewModel.onSearchQueryChange(tag)
         }
+    }
+    val cachedBlurEffect = remember {
+        object {
+            var lastRadiusPx: Int = -1
+            var effect: androidx.compose.ui.graphics.RenderEffect? = null
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalMessageHashtagClick provides onHashtagClick
     ) {
     Box(
         modifier = Modifier
@@ -424,12 +434,16 @@ fun GroupScreen(
                 .graphicsLayer {
                     val p = focusOverlayProgress.floatValue
                     if (liquidGlassEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && p > 0.001f) {
-                        val radiusPx = (22.dp * p).toPx().coerceAtLeast(0.5f)
-                        renderEffect = RenderEffect.createBlurEffect(
-                            radiusPx,
-                            radiusPx,
-                            Shader.TileMode.CLAMP
-                        ).asComposeRenderEffect()
+                        val quantized = (22.dp * p).toPx().roundToInt().coerceAtLeast(1)
+                        if (quantized != cachedBlurEffect.lastRadiusPx) {
+                            cachedBlurEffect.lastRadiusPx = quantized
+                            cachedBlurEffect.effect = RenderEffect.createBlurEffect(
+                                quantized.toFloat(),
+                                quantized.toFloat(),
+                                Shader.TileMode.CLAMP
+                            ).asComposeRenderEffect()
+                        }
+                        renderEffect = cachedBlurEffect.effect
                     } else {
                         renderEffect = null
                     }
@@ -649,7 +663,12 @@ fun GroupScreen(
                                 isCurrentSearchMatch
                             ) {
                                 {
-                                    val bounds = messageBounds[itemKey] ?: Rect.Zero
+                                    val coords = messageCoordinates[itemKey]
+                                    val bounds = if (coords != null && coords.isAttached) {
+                                        coords.boundsInRoot()
+                                    } else {
+                                        Rect.Zero
+                                    }
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                     isFocusOverlayReady = false
                                     focusedMessage = MessageFocusTarget(
@@ -683,13 +702,20 @@ fun GroupScreen(
                             } else {
                                 androidx.compose.ui.graphics.Color.Transparent
                             }
+                            DisposableEffect(itemKey) {
+                                onDispose { messageCoordinates.remove(itemKey) }
+                            }
                             val bubbleModifier = (if (isSelectionMode) Modifier else swipeModifier)
-                                .onGloballyPositioned { coords ->
-                                    messageBounds[itemKey] = coords.boundsInRoot()
+                                .onPlaced { coords ->
+                                    messageCoordinates[itemKey] = coords
                                 }
-                                .graphicsLayer {
-                                    alpha = if (isFocused && isFocusOverlayReady) 0f else 1f
-                                }
+                                .then(
+                                    if (isFocused && isFocusOverlayReady) {
+                                        Modifier.graphicsLayer { alpha = 0f }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                             val onSingleMediaClick = remember(message.messageId, onMediaClick) {
                                 { onMediaClick(message.messageId) }
                             }
@@ -1165,6 +1191,7 @@ fun GroupScreen(
         }
 
         forwardMessages?.let { messagesToForward ->
+            val allChats by viewModel.allChats.collectAsState(initial = emptyList())
             ForwardChatSheet(
                 chats = allChats,
                 onDismissRequest = { forwardMessages = null },

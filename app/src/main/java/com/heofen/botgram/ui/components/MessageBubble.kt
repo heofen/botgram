@@ -324,11 +324,13 @@ fun MsgBubble(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.Start
     ) {
-        SelectionCheckIndicator(
-            visible = isSelectionMode,
-            selected = isSelected,
-            modifier = Modifier.align(Alignment.CenterVertically)
-        )
+        if (isSelectionMode) {
+            SelectionCheckIndicator(
+                visible = true,
+                selected = isSelected,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        }
         if (msg.isOutgoing) {
             Spacer(modifier = Modifier.weight(1f))
         }
@@ -496,11 +498,13 @@ fun MediaGroupBubble(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.Start
     ) {
-        SelectionCheckIndicator(
-            visible = isSelectionMode,
-            selected = isSelected,
-            modifier = Modifier.align(Alignment.CenterVertically)
-        )
+        if (isSelectionMode) {
+            SelectionCheckIndicator(
+                visible = true,
+                selected = isSelected,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        }
         if (isOutgoing) {
             Spacer(modifier = Modifier.weight(1f))
         }
@@ -1022,6 +1026,14 @@ private fun rememberRichMessageText(
     }
 }
 
+private fun mightContainMessageEntity(text: String): Boolean {
+    for (i in text.indices) {
+        val c = text[i]
+        if (c == '@' || c == '#' || c == '.' || c == ':') return true
+    }
+    return false
+}
+
 private fun buildRichMessageAnnotatedString(
     text: String,
     query: String?,
@@ -1035,7 +1047,11 @@ private fun buildRichMessageAnnotatedString(
     onTagClick: ((String) -> Unit)?
 ): AnnotatedString {
     val hasQuery = !query.isNullOrBlank() && text.contains(query, ignoreCase = true)
-    val entityMatches = MESSAGE_ENTITY_REGEX.findAll(text).toList()
+    val entityMatches = if (mightContainMessageEntity(text)) {
+        MESSAGE_ENTITY_REGEX.findAll(text).toList()
+    } else {
+        emptyList()
+    }
     if (!hasQuery && entityMatches.isEmpty()) {
         return AnnotatedString(text)
     }
@@ -1214,6 +1230,12 @@ private fun MediaCaptionFooter(
     }
 }
 
+private class MessageTextLayoutMetrics {
+    var lineCount: Int = 1
+    var lastLineWidthPx: Float = 0f
+    var lastLineBottomPx: Int = 0
+}
+
 /** Рисует текст сообщения с закреплённым временем в правом нижнем углу. */
 @Composable
 private fun MessageTextWithPinnedMeta(
@@ -1234,151 +1256,76 @@ private fun MessageTextWithPinnedMeta(
         isCurrentSearchResult = isCurrentSearchResult,
         defaultColor = textColor
     )
-    val textMeasurer = rememberTextMeasurer()
+    val layoutMetrics = remember(annotatedText, textStyle) { MessageTextLayoutMetrics() }
+    val endsWithBlankOrNewline = remember(text) { text.isBlank() || text.endsWith('\n') }
     val density = LocalDensity.current
-    val metaLabel = remember(msg.isEdited, msg.timestamp) { buildMessageMetaLabel(msg) }
-    val metaTextStyle = MaterialTheme.typography.labelSmall.copy(
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Medium
-    )
+    val textToMetaGapPx = remember(density) { with(density) { MsgBubbleTokens.InlineMetaGap.roundToPx() } }
+    val timestampEndPx = remember(density) { with(density) { MsgBubbleTokens.TimestampEnd.roundToPx() } }
+    val timestampBottomPx = remember(density) { with(density) { MsgBubbleTokens.TimestampBottom.roundToPx() } }
+    val singleLineBottomInsetPx = remember(density) { with(density) { MsgBubbleTokens.SingleLineBottomInset.roundToPx() } }
+    val stackedMetaTopGapPx = remember(density) { with(density) { 2.dp.roundToPx() } }
+    val minHeightPx = remember(density, minHeight) { with(density) { minHeight.roundToPx() } }
 
-    BoxWithConstraints(modifier = modifier) {
-        val availableWidthPx = with(density) { maxWidth.roundToPx() }
-        val textToMetaGapPx = with(density) { MsgBubbleTokens.InlineMetaGap.roundToPx() }
-        val timestampEndPx = with(density) { MsgBubbleTokens.TimestampEnd.roundToPx() }
-        val metaTextLayout = remember(metaLabel, metaTextStyle) {
-            textMeasurer.measure(
-                text = AnnotatedString(metaLabel),
-                style = metaTextStyle
-            )
-        }
-        val inlineMetaContentWidthPx = remember(msg.isOutgoing, sendStatus, metaTextLayout.size.width, density) {
-            metaTextLayout.size.width + when {
-                sendStatus != null -> with(density) { 4.dp.roundToPx() + 8.dp.roundToPx() }
-                else -> 0
-            }
-        }
-        val inlineMetaReserveWidthPx = inlineMetaContentWidthPx + textToMetaGapPx + timestampEndPx
-        val inlineMetaContentHeightPx = remember(metaTextLayout.size.height, density) {
-            max(metaTextLayout.size.height, with(density) { 14.dp.roundToPx() })
-        }
-        val baseLayout = remember(text, textStyle, availableWidthPx) {
-            com.heofen.botgram.utils.PerfLogger.measure(
-                key = "bubble.measure",
-                detail = "base len=${text.length}",
-                logThresholdMs = 2.5f
-            ) {
-                textMeasurer.measure(
-                    text = AnnotatedString(text),
-                    style = textStyle,
-                    constraints = Constraints(maxWidth = availableWidthPx)
-                )
-            }
-        }
-        val baseLastLineWidthPx = remember(baseLayout) {
-            val lastLineIndex = baseLayout.lineCount - 1
-            baseLayout.getLineRight(lastLineIndex) - baseLayout.getLineLeft(lastLineIndex)
-        }
-        val inlineBubbleWidthPx = remember(baseLayout, baseLastLineWidthPx, inlineMetaReserveWidthPx) {
-            max(
-                baseLayout.size.width,
-                ceil(baseLastLineWidthPx + inlineMetaReserveWidthPx).toInt()
-            )
-        }
-        val inlineTextLayout = remember(text, textStyle, inlineBubbleWidthPx, baseLayout) {
-            if (inlineBubbleWidthPx == baseLayout.size.width) {
-                baseLayout
-            } else {
-                com.heofen.botgram.utils.PerfLogger.measure(
-                    key = "bubble.measure",
-                    detail = "inline len=${text.length}",
-                    logThresholdMs = 2.5f
-                ) {
-                    textMeasurer.measure(
-                        text = AnnotatedString(text),
-                        style = textStyle,
-                        constraints = Constraints(maxWidth = inlineBubbleWidthPx)
-                    )
+    Layout(
+        modifier = modifier,
+        content = {
+            Text(
+                text = annotatedText,
+                style = textStyle,
+                color = textColor,
+                onTextLayout = { result ->
+                    val count = result.lineCount
+                    layoutMetrics.lineCount = count
+                    if (count > 0) {
+                        val lastIdx = count - 1
+                        layoutMetrics.lastLineWidthPx = result.getLineRight(lastIdx) - result.getLineLeft(lastIdx)
+                        layoutMetrics.lastLineBottomPx = ceil(result.getLineBottom(lastIdx)).toInt()
+                    } else {
+                        layoutMetrics.lastLineWidthPx = 0f
+                        layoutMetrics.lastLineBottomPx = 0
+                    }
                 }
-            }
+            )
+            MessageMetaContent(
+                msg = msg,
+                color = metaColor,
+                sendStatus = sendStatus
+            )
         }
-        val inlineLastLineWidthPx = remember(inlineTextLayout) {
-            val lastLineIndex = inlineTextLayout.lineCount - 1
-            inlineTextLayout.getLineRight(lastLineIndex) - inlineTextLayout.getLineLeft(lastLineIndex)
-        }
-        val inlineLastLineBottomPx = remember(inlineTextLayout) {
-            val lastLineIndex = inlineTextLayout.lineCount - 1
-            ceil(inlineTextLayout.getLineBottom(lastLineIndex)).toInt()
-        }
-        val canInlineMeta = remember(text, inlineBubbleWidthPx, availableWidthPx, inlineLastLineWidthPx) {
-            if (text.isBlank() || text.endsWith('\n')) {
-                false
-            } else {
-                inlineBubbleWidthPx <= availableWidthPx &&
-                    ceil(inlineLastLineWidthPx + inlineMetaReserveWidthPx).toInt() <= inlineBubbleWidthPx
-            }
-        }
-        val inlineBubbleWidthDp = with(density) { inlineBubbleWidthPx.toDp() }
-        val inlineMetaXOffsetPx = inlineBubbleWidthPx - inlineMetaContentWidthPx - timestampEndPx
-        val inlineMetaYOffsetPx = max(0, inlineLastLineBottomPx - inlineMetaContentHeightPx)
-        val inlineBottomInset = if (inlineTextLayout.lineCount > 1) {
-            MsgBubbleTokens.TimestampBottom
-        } else {
-            MsgBubbleTokens.SingleLineBottomInset
-        }
+    ) { measurables, constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val metaPlaceable = measurables[1].measure(looseConstraints)
+        val textPlaceable = measurables[0].measure(looseConstraints)
+
+        val metaReserveWidthPx = metaPlaceable.width + textToMetaGapPx + timestampEndPx
+        val lastLineEndPx = ceil(layoutMetrics.lastLineWidthPx).toInt()
+        val inlineBubbleWidthPx = max(textPlaceable.width, lastLineEndPx + metaReserveWidthPx)
+        val canInlineMeta = !endsWithBlankOrNewline &&
+            inlineBubbleWidthPx <= constraints.maxWidth
 
         if (canInlineMeta) {
-            Box(
-                modifier = Modifier
-                    .width(inlineBubbleWidthDp)
-                    .defaultMinSize(minHeight = minHeight)
-                    .padding(bottom = inlineBottomInset)
-            ) {
-                Text(
-                    text = annotatedText,
-                    style = textStyle,
-                    color = textColor,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                MessageMetaContent(
-                    msg = msg,
-                    color = metaColor,
-                    sendStatus = sendStatus,
-                    modifier = Modifier.offset {
-                        IntOffset(
-                            x = inlineMetaXOffsetPx,
-                            y = inlineMetaYOffsetPx
-                        )
-                    }
-                )
+            val bottomInsetPx = if (layoutMetrics.lineCount > 1) timestampBottomPx else singleLineBottomInsetPx
+            val width = inlineBubbleWidthPx.coerceIn(constraints.minWidth, constraints.maxWidth)
+            val height = max(minHeightPx, textPlaceable.height + bottomInsetPx)
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
+            val metaX = (width - metaPlaceable.width - timestampEndPx).coerceAtLeast(0)
+            val metaY = max(0, layoutMetrics.lastLineBottomPx - metaPlaceable.height)
+            layout(width, height) {
+                textPlaceable.placeRelative(0, 0)
+                metaPlaceable.placeRelative(metaX, metaY)
             }
         } else {
-            Column(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = minHeight)
-                    .widthIn(max = maxWidth)
-            ) {
-                Text(
-                    text = annotatedText,
-                    style = textStyle,
-                    color = textColor
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            end = MsgBubbleTokens.TimestampEnd,
-                            bottom = MsgBubbleTokens.TimestampBottom
-                        )
-                ) {
-                    MessageMetaContent(
-                        msg = msg,
-                        color = metaColor,
-                        sendStatus = sendStatus,
-                        modifier = Modifier.align(Alignment.CenterEnd)
-                    )
-                }
+            val width = max(textPlaceable.width, metaPlaceable.width + timestampEndPx)
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
+            val height = max(
+                minHeightPx,
+                textPlaceable.height + stackedMetaTopGapPx + metaPlaceable.height + timestampBottomPx
+            ).coerceIn(constraints.minHeight, constraints.maxHeight)
+            val metaX = (width - metaPlaceable.width - timestampEndPx).coerceAtLeast(0)
+            val metaY = textPlaceable.height + stackedMetaTopGapPx
+            layout(width, height) {
+                textPlaceable.placeRelative(0, 0)
+                metaPlaceable.placeRelative(metaX, metaY)
             }
         }
     }

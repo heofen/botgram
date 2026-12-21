@@ -94,6 +94,10 @@ import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import com.heofen.botgram.MessageType
 import com.heofen.botgram.database.tables.Message
+import android.util.LruCache
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
@@ -127,13 +131,14 @@ fun MediaMessage(
 ) {
     val context = LocalContext.current
     val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
-    val exists = remember(file?.absolutePath) { file.existsOnDisk() }
+    val exists = rememberFileExistsOnDisk(file)
     val imageAspectRatio = remember(msg.width, msg.height) {
         mediaAspectRatio(msg.width, msg.height)
     }
 
     MediaFrame(
         file = file,
+        hasFile = exists,
         mimeType = "image/*",
         aspectRatio = imageAspectRatio,
         shape = shape,
@@ -173,7 +178,7 @@ fun MediaMessage(
     )
 }
 
-/** Отображает видеосообщение-кружок с inline-воспроизведением, кольцом прогресса и анимацией масштаба. */
+/** Отображает видеосообщение-кружок с inline-превью, кольцом прогресса и анимацией масштаба. */
 @Composable
 fun VideoNoteMessage(
     msg: Message,
@@ -181,8 +186,8 @@ fun VideoNoteMessage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val file = msg.fileLocalPath?.let(::File)
-    val hasFile = file.existsOnDisk()
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val hasFile = rememberFileExistsOnDisk(file)
     val isActive = playbackState?.isActive(msg) == true
     val isPlaying = isActive && playbackState?.isPlaying == true
     val isBuffering = isActive && playbackState?.isBuffering == true
@@ -355,13 +360,14 @@ private fun VideoNoteInlinePlayer(player: ExoPlayer) {
 /** Отображает стикер или заглушку, если файл ещё недоступен. */
 @Composable
 fun StickerMessage(msg: Message) {
-    val file = msg.fileLocalPath?.let(::File)
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val hasFile = rememberFileExistsOnDisk(file)
 
     Box(
         modifier = Modifier.size(188.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (file.existsOnDisk()) {
+        if (hasFile) {
             AsyncImage(
                 model = file,
                 contentDescription = "Sticker",
@@ -393,11 +399,12 @@ fun AudioMessage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val file = msg.fileLocalPath?.let(::File)
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val hasFile = rememberFileExistsOnDisk(file)
 
     AttachmentCard(
         modifier = modifier,
-        enabled = file.existsOnDisk(),
+        enabled = hasFile,
         onClick = { openMessageFile(context, file, "audio/*") }
     ) {
         AttachmentIconBox(
@@ -429,8 +436,8 @@ fun VoiceMessage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val file = msg.fileLocalPath?.let(::File)
-    val hasLocalFile = file.existsOnDisk()
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val hasLocalFile = rememberFileExistsOnDisk(file)
     val isActive = playbackState?.isActive(msg) == true
     val isPlaying = isActive && playbackState?.isPlaying == true
     val isBuffering = isActive && playbackState?.isBuffering == true
@@ -611,14 +618,13 @@ fun DocumentMessage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val file = msg.fileLocalPath?.let(::File)
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val hasFile = rememberFileExistsOnDisk(file)
     val sizeLabel = remember(msg.fileSize) {
         formatFileSize(msg.fileSize).takeIf { it.isNotBlank() }
     }
 
-    val statusLabel = remember(file?.path) {
-        if (file.existsOnDisk()) "Tap to open" else "Unavailable"
-    }
+    val statusLabel = if (hasFile) "Tap to open" else "Unavailable"
     val footerLabel = remember(sizeLabel, statusLabel) {
         listOfNotNull(sizeLabel, statusLabel).joinToString(" • ")
     }
@@ -636,7 +642,7 @@ fun DocumentMessage(
 
     AttachmentCard(
         modifier = modifier,
-        enabled = file.existsOnDisk(),
+        enabled = hasFile,
         onClick = { openMessageFile(context, file, "*/*") }
     ) {
         AttachmentIconBox(
@@ -796,7 +802,8 @@ fun VideoMessage(
     showMetaOverlay: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
-    val file = msg.fileLocalPath?.let(::File)
+    val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
+    val hasFile = rememberFileExistsOnDisk(file)
     val renderMode = remember(msg.type, file?.path) {
         resolveAnimatedPreviewMode(msg.type, file)
     }
@@ -806,17 +813,18 @@ fun VideoMessage(
 
     MediaFrame(
         file = file,
+        hasFile = hasFile,
         mimeType = "video/*",
         aspectRatio = videoAspectRatio,
         shape = shape,
         onClick = onClick,
         content = {
             when {
-                file.existsOnDisk() && renderMode == InlinePreviewMode.GIF -> {
+                hasFile && renderMode == InlinePreviewMode.GIF -> {
                     AnimatedGifContent(file = file!!)
                 }
 
-                file.existsOnDisk() && renderMode == InlinePreviewMode.VIDEO -> {
+                hasFile && renderMode == InlinePreviewMode.VIDEO -> {
                     Box(modifier = Modifier.fillMaxSize()) {
                         InlineVideoContent(
                             file = file!!,
@@ -830,7 +838,7 @@ fun VideoMessage(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (file.existsOnDisk()) {
+                        if (hasFile) {
                             AsyncImage(
                                 model = file,
                                 contentDescription = label,
@@ -1093,6 +1101,7 @@ internal fun openMessageFile(
 @Composable
 private fun MediaFrame(
     file: File?,
+    hasFile: Boolean,
     mimeType: String,
     aspectRatio: Float,
     shape: RoundedCornerShape,
@@ -1110,7 +1119,7 @@ private fun MediaFrame(
             .heightIn(min = 140.dp, max = 420.dp)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(enabled = file.existsOnDisk()) {
+            .clickable(enabled = hasFile) {
                 if (onClick != null) {
                     onClick()
                 } else {
@@ -1255,7 +1264,7 @@ fun MediaGroupGrid(
                 rowMessages.forEachIndexed { colIdx, msg ->
                     val isLast = rowIdx == rowAssignments.size - 1 && colIdx == rowMessages.size - 1
                     val file = remember(msg.fileLocalPath) { msg.fileLocalPath?.let(::File) }
-                    val exists = remember(file?.absolutePath) { file.existsOnDisk() }
+                    val exists = rememberFileExistsOnDisk(file)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1344,8 +1353,33 @@ private fun mediaGroupRowHeight(rowSize: Int): Dp = when (rowSize) {
     else -> 100.dp
 }
 
-/** Безопасно проверяет наличие файла на диске. */
-internal fun File?.existsOnDisk(): Boolean = this?.exists() == true
+private val verifiedExistingFiles = LruCache<String, Boolean>(512)
+
+/** Проверяет наличие файла на диске вне UI-потока с LRU-кешем подтверждённых путей. */
+@Composable
+internal fun rememberFileExistsOnDisk(file: File?): Boolean {
+    val path = file?.absolutePath ?: return false
+    val cached = verifiedExistingFiles.get(path) == true
+    val exists by produceState(initialValue = cached, path) {
+        if (value) return@produceState
+        val found = withContext(Dispatchers.IO) { File(path).exists() }
+        if (found) {
+            verifiedExistingFiles.put(path, true)
+        }
+        value = found
+    }
+    return exists
+}
+
+/** Безопасно проверяет наличие файла на диске (для обработчиков нажатий/фоновых потоков). */
+internal fun File?.existsOnDisk(): Boolean {
+    val f = this ?: return false
+    val path = f.absolutePath
+    if (verifiedExistingFiles.get(path) == true) return true
+    val exists = f.exists()
+    if (exists) verifiedExistingFiles.put(path, true)
+    return exists
+}
 
 private fun documentExtensionLabel(msg: Message): String? {
     val rawExtension = msg.fileExtension

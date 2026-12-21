@@ -61,7 +61,8 @@ private const val SUMMARY_LOG_INTERVAL_MS = 3000L
 private const val JANK_LOG_THROTTLE_MS = 180L
 
 private data class StageBreakdown(
-    val animInputMs: Float = 0f,
+    val inputMs: Float = 0f,
+    val animMs: Float = 0f,
     val layoutMs: Float = 0f,
     val drawMs: Float = 0f,
     val syncMs: Float = 0f,
@@ -158,6 +159,7 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
         val handler = Handler(thread.looper)
 
         val ringTotal = FloatArray(HISTORY_SIZE)
+        val ringInput = FloatArray(HISTORY_SIZE)
         val ringAnim = FloatArray(HISTORY_SIZE)
         val ringLayout = FloatArray(HISTORY_SIZE)
         val ringDraw = FloatArray(HISTORY_SIZE)
@@ -170,17 +172,22 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
         var windowFrames = 0
         var windowJank = 0
         var totalSevereJank = 0
+        var lastVsyncNs = -1L
         var windowStartMs = SystemClock.elapsedRealtime()
         var lastPublishMs = windowStartMs
         var lastSummaryLogMs = windowStartMs
         var lastJankLogMs = 0L
 
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            val vsyncNs = metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)
+            if (vsyncNs > 0L && vsyncNs == lastVsyncNs) return@OnFrameMetricsAvailableListener
+            if (vsyncNs > 0L) lastVsyncNs = vsyncNs
+
             val totalMs = metricMs(metrics, FrameMetrics.TOTAL_DURATION)
             if (totalMs <= 0f) return@OnFrameMetricsAvailableListener
 
-            val animInputMs = metricMs(metrics, FrameMetrics.INPUT_HANDLING_DURATION) +
-                metricMs(metrics, FrameMetrics.ANIMATION_DURATION)
+            val inputMs = metricMs(metrics, FrameMetrics.INPUT_HANDLING_DURATION)
+            val animMs = metricMs(metrics, FrameMetrics.ANIMATION_DURATION)
             val layoutMs = metricMs(metrics, FrameMetrics.LAYOUT_MEASURE_DURATION)
             val drawMs = metricMs(metrics, FrameMetrics.DRAW_DURATION)
             val syncMs = metricMs(metrics, FrameMetrics.SYNC_DURATION)
@@ -188,7 +195,8 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
             val swapMs = metricMs(metrics, FrameMetrics.SWAP_BUFFERS_DURATION)
 
             ringTotal[cursor] = totalMs
-            ringAnim[cursor] = animInputMs
+            ringInput[cursor] = inputMs
+            ringAnim[cursor] = animMs
             ringLayout[cursor] = layoutMs
             ringDraw[cursor] = drawMs
             ringSync[cursor] = syncMs
@@ -212,9 +220,10 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
                     durationMs = totalMs,
                     message = String.format(
                         Locale.US,
-                        "%s | anim=%.1f lay=%.1f drw=%.1f syn=%.1f gpu=%.1f swp=%.1f",
+                        "%s | inp=%.1f anim=%.1f lay=%.1f drw=%.1f syn=%.1f gpu=%.1f swp=%.1f",
                         screen,
-                        animInputMs,
+                        inputMs,
+                        animMs,
                         layoutMs,
                         drawMs,
                         syncMs,
@@ -234,6 +243,7 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
                 val valid = FloatArray(count)
                 var sumTotal = 0f
                 var maxTotal = 0f
+                var sumInput = 0f
                 var sumAnim = 0f
                 var sumLayout = 0f
                 var sumDraw = 0f
@@ -248,6 +258,7 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
                     valid[i] = v
                     sumTotal += v
                     if (v > maxTotal) maxTotal = v
+                    sumInput += ringInput[idx]
                     sumAnim += ringAnim[idx]
                     sumLayout += ringLayout[idx]
                     sumDraw += ringDraw[idx]
@@ -261,7 +272,8 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
                 val p95 = if (count > 0) valid[((count - 1) * 0.95f).toInt()] else 0f
 
                 val stages = StageBreakdown(
-                    animInputMs = sumAnim / denom,
+                    inputMs = sumInput / denom,
+                    animMs = sumAnim / denom,
                     layoutMs = sumLayout / denom,
                     drawMs = sumDraw / denom,
                     syncMs = sumSync / denom,
@@ -297,12 +309,13 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
                         durationMs = avg,
                         message = String.format(
                             Locale.US,
-                            "%s | %dfps p95=%.1f jank=%d%% | anim=%.1f lay=%.1f drw=%.1f syn=%.1f gpu=%.1f | heap=%d/%dMB nat=%dMB",
+                            "%s | %dfps p95=%.1f jank=%d%% | inp=%.1f anim=%.1f lay=%.1f drw=%.1f syn=%.1f gpu=%.1f | heap=%d/%dMB nat=%dMB",
                             PerfProfilerState.currentScreen,
                             fps,
                             p95,
                             jankPct,
-                            stages.animInputMs,
+                            stages.inputMs,
+                            stages.animMs,
                             stages.layoutMs,
                             stages.drawMs,
                             stages.syncMs,
@@ -430,7 +443,8 @@ fun PerformanceOverlay(modifier: Modifier = Modifier) {
                 )
             }
 
-            StageRow("anim/inp", stats.avgStages.animInputMs, stats.budgetMs, Color(0xFF60A5FA))
+            StageRow("input", stats.avgStages.inputMs, stats.budgetMs, Color(0xFF38BDF8))
+            StageRow("anim", stats.avgStages.animMs, stats.budgetMs, Color(0xFF60A5FA))
             StageRow("layout", stats.avgStages.layoutMs, stats.budgetMs, Color(0xFFA78BFA))
             StageRow("draw", stats.avgStages.drawMs, stats.budgetMs, Color(0xFF34D399))
             StageRow("sync", stats.avgStages.syncMs, stats.budgetMs, Color(0xFFFBBF24))
