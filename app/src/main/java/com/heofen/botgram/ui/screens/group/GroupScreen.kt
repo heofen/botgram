@@ -51,9 +51,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -198,7 +199,7 @@ fun GroupScreen(
     }
     val backdrop = rememberBotgramBackdrop()
     val liquidGlassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
-    var focusOverlayProgress by remember { mutableFloatStateOf(0f) }
+    val focusOverlayProgress = remember { mutableFloatStateOf(0f) }
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
@@ -217,6 +218,7 @@ fun GroupScreen(
     }
     val messageBounds = remember { mutableMapOf<String, Rect>() }
     var focusedMessage by remember { mutableStateOf<MessageFocusTarget?>(null) }
+    var isFocusOverlayReady by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<MessageFocusTarget?>(null) }
     var deleteMessage by remember { mutableStateOf<Message?>(null) }
     var deleteBatchMessages by remember { mutableStateOf<List<Message>?>(null) }
@@ -415,23 +417,23 @@ fun GroupScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        val shouldBlurChat = liquidGlassEnabled &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            focusOverlayProgress > 0.001f
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .then(
-                    if (shouldBlurChat) {
-                        Modifier.blur(
-                            radius = 22.dp * focusOverlayProgress,
-                            edgeTreatment = BlurredEdgeTreatment.Rectangle
-                        )
+                .graphicsLayer {
+                    val p = focusOverlayProgress.floatValue
+                    if (liquidGlassEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && p > 0.001f) {
+                        val radiusPx = (22.dp * p).toPx().coerceAtLeast(0.5f)
+                        renderEffect = RenderEffect.createBlurEffect(
+                            radiusPx,
+                            radiusPx,
+                            Shader.TileMode.CLAMP
+                        ).asComposeRenderEffect()
                     } else {
-                        Modifier
+                        renderEffect = null
                     }
-                )
+                }
         ) {
         val isInitialLoading = (uiState.isLoading || (lazyPagingItems.loadState.refresh is LoadState.Loading && lazyPagingItems.itemCount == 0)) && sendingMessages.isEmpty()
         val isRefreshError = lazyPagingItems.loadState.refresh is LoadState.Error && lazyPagingItems.itemCount == 0 && sendingMessages.isEmpty()
@@ -649,6 +651,7 @@ fun GroupScreen(
                                 {
                                     val bounds = messageBounds[itemKey] ?: Rect.Zero
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    isFocusOverlayReady = false
                                     focusedMessage = MessageFocusTarget(
                                         key = itemKey,
                                         message = message,
@@ -685,7 +688,7 @@ fun GroupScreen(
                                     messageBounds[itemKey] = coords.boundsInRoot()
                                 }
                                 .graphicsLayer {
-                                    alpha = if (isFocused) 0f else 1f
+                                    alpha = if (isFocused && isFocusOverlayReady) 0f else 1f
                                 }
                             val onSingleMediaClick = remember(message.messageId, onMediaClick) {
                                 { onMediaClick(message.messageId) }
@@ -1060,7 +1063,8 @@ fun GroupScreen(
                 horizontalContentPadding = horizontalContentPadding,
                 voicePlaybackState = voicePlaybackState,
                 videoNotePlaybackState = videoNotePlaybackState,
-                onProgressChange = { focusOverlayProgress = it },
+                onProgressChange = { focusOverlayProgress.floatValue = it },
+                onLayoutReady = { isFocusOverlayReady = true },
                 onReplyClick = { message ->
                     viewModel.selectReplyMessage(message)
                 },
@@ -1153,7 +1157,8 @@ fun GroupScreen(
                     }
                 },
                 onDismissFinished = {
-                    focusOverlayProgress = 0f
+                    focusOverlayProgress.floatValue = 0f
+                    isFocusOverlayReady = false
                     focusedMessage = null
                 }
             )

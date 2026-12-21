@@ -27,13 +27,11 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,7 +81,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -91,7 +89,6 @@ import com.heofen.botgram.R
 import com.heofen.botgram.database.tables.Message
 import com.heofen.botgram.database.tables.User
 import com.heofen.botgram.utils.PerfProfilerState
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /** Снимок данных и позиции сообщения для показа в iOS-оверлее фокуса. */
@@ -158,6 +155,7 @@ fun MessageFocusOverlay(
     voicePlaybackState: VoiceMessagePlaybackState?,
     videoNotePlaybackState: VideoNotePlaybackState?,
     onProgressChange: (Float) -> Unit,
+    onLayoutReady: () -> Unit = {},
     onReplyClick: (Message) -> Unit,
     onCopyClick: (MessageFocusTarget) -> Unit,
     onEditClick: (Message) -> Unit,
@@ -178,14 +176,17 @@ fun MessageFocusOverlay(
     val progress = remember(target.key) { Animatable(0f) }
     var isClosing by remember(target.key) { mutableStateOf(false) }
     var overlayRootTopPx by remember(target.key) { mutableFloatStateOf(0f) }
-    var bubbleHeightPx by remember(target.key) { mutableIntStateOf(target.boundsInRoot.height.roundToInt()) }
+    var bubbleHeightPx by remember(target.key) { mutableIntStateOf(0) }
     var menuHeightPx by remember(target.key) { mutableIntStateOf(0) }
+    val layoutReady = bubbleHeightPx > 0 && menuHeightPx > 0
 
-    LaunchedEffect(target.key) {
+    LaunchedEffect(target.key, layoutReady) {
+        if (!layoutReady || isClosing) return@LaunchedEffect
+        onLayoutReady()
         progress.animateTo(
             targetValue = 1f,
             animationSpec = spring(
-                dampingRatio = 0.85f,
+                dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
             )
         ) {
@@ -234,34 +235,56 @@ fun MessageFocusOverlay(
         val viewportHeightPx = constraints.maxHeight.toFloat()
         val safeBottomPx = (viewportHeightPx - safeBottomInsetPx).coerceAtLeast(safeTopPx)
         val safeHeightPx = (safeBottomPx - safeTopPx).coerceAtLeast(1f)
-        val estimatedMenuHeightPx = if (menuHeightPx > 0) {
-            menuHeightPx
-        } else {
-            val rowCount = 4 + (if (target.canShare) 1 else 0) + (if (target.hasLocalMedia) 1 else 0)
-            with(density) { (rowCount * 52 + 10 + 60).dp.roundToPx() }
-        }
-        val totalContentHeightPx = bubbleHeightPx + menuGapPx + estimatedMenuHeightPx
-        val requiresScroll = totalContentHeightPx > safeHeightPx
+        val totalContentHeightPx = bubbleHeightPx + menuGapPx + menuHeightPx
+        val requiresScroll = layoutReady && totalContentHeightPx > safeHeightPx
         val scrollState = rememberScrollState()
+
+        val originalTopPx = target.boundsInRoot.top - overlayRootTopPx
+        val originalBottomPx = target.boundsInRoot.bottom - overlayRootTopPx
+        val topSpacerDp = if (!layoutReady || requiresScroll) {
+            0.dp
+        } else {
+            val maxTopPx = (safeBottomPx - totalContentHeightPx).coerceAtLeast(safeTopPx)
+            val targetTopPx = originalTopPx.coerceIn(safeTopPx, maxTopPx)
+            with(density) { (targetTopPx - safeTopPx).coerceAtLeast(0f).toDp() }
+        }
+        val initialShiftPx = remember(
+            target.key,
+            layoutReady,
+            bubbleHeightPx,
+            menuHeightPx,
+            overlayRootTopPx,
+            viewportHeightPx
+        ) {
+            if (!layoutReady) {
+                0f
+            } else {
+                val settledBubbleBottomPx = if (requiresScroll) {
+                    safeBottomPx - menuHeightPx - menuGapPx
+                } else {
+                    val maxTopPx = (safeBottomPx - totalContentHeightPx).coerceAtLeast(safeTopPx)
+                    val targetTopPx = originalTopPx.coerceIn(safeTopPx, maxTopPx)
+                    targetTopPx + bubbleHeightPx
+                }
+                (originalBottomPx - settledBubbleBottomPx)
+                    .coerceIn(-viewportHeightPx, viewportHeightPx)
+            }
+        }
 
         FocusOverlayBackdrop(
             progressProvider = { progress.value },
             onClick = { dismiss() }
         )
 
-        val originalTopPx = target.boundsInRoot.top - overlayRootTopPx
-        val maxTopPx = (safeBottomPx - totalContentHeightPx).coerceAtLeast(safeTopPx)
-        val targetTopPx = originalTopPx.coerceIn(safeTopPx, maxTopPx)
-        val currentTopPx = lerp(originalTopPx, targetTopPx, progress.value)
         val menuPivotX = if (target.isOutgoing) 1f else 0f
         val incomingMenuStartPadding = if (!target.isOutgoing && !target.isPersonalMsg) 48.dp else 0.dp
         val menuAlignment = if (target.isOutgoing) Alignment.End else Alignment.Start
-
         val dismissInteractionSource = remember { MutableInteractionSource() }
-        val contentModifier = if (requiresScroll) {
-            Modifier
+
+        Column(
+            modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState, reverseScrolling = true)
+                .verticalScroll(scrollState, enabled = requiresScroll, reverseScrolling = true)
                 .clickable(
                     interactionSource = dismissInteractionSource,
                     indication = null,
@@ -272,40 +295,36 @@ fun MessageFocusOverlay(
                     bottom = safeBottomDp,
                     start = startPadding,
                     end = endPadding
-                )
-        } else {
-            Modifier
-                .fillMaxWidth()
-                .wrapContentHeight(align = Alignment.Top, unbounded = true)
-                .offset { IntOffset(0, currentTopPx.roundToInt()) }
-                .clickable(
-                    interactionSource = dismissInteractionSource,
-                    indication = null,
-                    onClick = { dismiss() }
-                )
-                .padding(start = startPadding, end = endPadding)
-        }
-
-        Column(
-            modifier = contentModifier,
+                ),
             horizontalAlignment = menuAlignment
         ) {
+            if (topSpacerDp > 0.dp) {
+                Spacer(modifier = Modifier.height(topSpacerDp))
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { size ->
-                        if (size.height > 0) bubbleHeightPx = size.height
+                        if (size.height > 0 && bubbleHeightPx == 0) {
+                            bubbleHeightPx = size.height
+                        }
                     }
                     .graphicsLayer {
-                        if (requiresScroll) {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            alpha = lerp(0.9f, 1f, p)
-                            translationY = lerp(20.dp.toPx(), 0f, p)
+                        val p = progress.value
+                        val clamped = p.coerceIn(0f, 1f)
+                        val scrolledAway = isClosing && scrollState.value > 8
+                        translationY = if (scrolledAway) {
+                            lerp(24.dp.toPx(), 0f, clamped)
                         } else {
-                            val pop = lerp(0.985f, 1f, progress.value)
-                            scaleX = pop
-                            scaleY = pop
-                            transformOrigin = TransformOrigin(menuPivotX, 0.5f)
+                            lerp(initialShiftPx, 0f, p)
+                        }
+                        alpha = if (!layoutReady) {
+                            0f
+                        } else if (scrolledAway) {
+                            clamped
+                        } else {
+                            1f
                         }
                     }
             ) {
@@ -326,15 +345,23 @@ fun MessageFocusOverlay(
                 modifier = Modifier
                     .padding(start = incomingMenuStartPadding)
                     .onSizeChanged { size ->
-                        if (size.height > 0) menuHeightPx = size.height
+                        if (size.height > 0 && menuHeightPx == 0) {
+                            menuHeightPx = size.height
+                        }
                     }
                     .graphicsLayer {
-                        val p = progress.value.coerceIn(0f, 1f)
-                        alpha = p
-                        val s = lerp(0.88f, 1f, p)
+                        val p = progress.value
+                        val clamped = p.coerceIn(0f, 1f)
+                        val scrolledAway = isClosing && scrollState.value > 8
+                        alpha = if (layoutReady) clamped else 0f
+                        val s = lerp(0.90f, 1f, clamped)
                         scaleX = s
                         scaleY = s
-                        translationY = lerp(-12.dp.toPx(), 0f, p)
+                        translationY = if (scrolledAway) {
+                            lerp(24.dp.toPx(), 0f, clamped)
+                        } else {
+                            lerp(initialShiftPx - 10.dp.toPx(), 0f, p)
+                        }
                         transformOrigin = TransformOrigin(menuPivotX, 0f)
                     }
             ) {
@@ -363,7 +390,11 @@ fun MessageFocusOverlay(
         }
 
         // Тонкий градиент-подсказка сверху, пока у длинного сообщения есть скрытый текст выше.
-        val showTopScrollHint = requiresScroll && !isClosing && scrollState.value < scrollState.maxValue
+        val showTopScrollHint by remember(requiresScroll, isClosing) {
+            derivedStateOf {
+                requiresScroll && !isClosing && scrollState.value < scrollState.maxValue
+            }
+        }
         AnimatedVisibility(
             visible = showTopScrollHint,
             enter = fadeIn(animationSpec = tween(180)),
