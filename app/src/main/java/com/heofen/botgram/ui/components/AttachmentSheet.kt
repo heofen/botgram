@@ -69,9 +69,9 @@ import com.heofen.botgram.R
 import com.heofen.botgram.ui.theme.BotgramBackdrop
 import com.heofen.botgram.ui.theme.botgramBackdropSource
 import com.heofen.botgram.ui.theme.botgramLiquidGlass
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.heofen.liquidglass.Backdrop
+import com.heofen.liquidglass.rememberCombinedBackdrop
+import com.heofen.liquidglass.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

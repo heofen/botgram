@@ -21,4 +21,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "botgram"
 include(":app")
+include(":liquidglass")
  

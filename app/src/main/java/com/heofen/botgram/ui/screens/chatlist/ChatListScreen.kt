@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Speed
@@ -39,6 +40,7 @@ import com.heofen.botgram.ui.components.ChatListScreenBar
 import com.heofen.botgram.utils.PerfProfilerState
 import com.heofen.botgram.ui.theme.botgramBackdropSource
 import com.heofen.botgram.ui.theme.rememberBotgramBackdrop
+import com.heofen.liquidglass.rememberScrollBackdropScale
 import kotlinx.coroutines.launch
 
 /** Экран списка чатов с боковым меню и строкой поиска. */
@@ -49,7 +51,13 @@ fun ChatListScreen(
     onLogOut: () -> Unit
 ) {
     val chats by viewModel.chatListState.collectAsState(initial = emptyList())
+    val listState = rememberLazyListState()
     val backdrop = rememberBotgramBackdrop()
+    val backdropScale = rememberScrollBackdropScale(
+        scrollableState = listState,
+        idleScale = 1f,
+        scrollScale = 0.5f
+    )
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val isSearchActive by viewModel.isSearchActive.collectAsState()
@@ -169,9 +177,10 @@ fun ChatListScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .botgramBackdropSource(backdrop)
+                    .botgramBackdropSource(backdrop, scale = { backdropScale.value })
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize(),
                     contentPadding = innerPadding

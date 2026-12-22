@@ -85,6 +85,7 @@ import com.heofen.botgram.ui.theme.botgramLiquidGlass
 import com.heofen.botgram.ui.theme.botgramProgressiveBlur
 import com.heofen.botgram.ui.theme.rememberBotgramBackdrop
 import com.heofen.botgram.ui.theme.rememberBotgramMonetBlurBackdrop
+import com.heofen.liquidglass.rememberScrollBackdropScale
 import com.heofen.botgram.utils.extensions.getInitials
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -140,6 +141,11 @@ private fun ProfileContent(
     val glassBackdrop = rememberBotgramBackdrop()
     // Отдельный Monet-backdrop исключительно для прогрессивного блюра
     val blurBackdrop = rememberBotgramMonetBlurBackdrop()
+    val backdropScale = rememberScrollBackdropScale(
+        scrollableState = listState,
+        idleScale = 1f,
+        scrollScale = 0.5f
+    )
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     BoxWithConstraints(
@@ -212,12 +218,12 @@ private fun ProfileContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .botgramBackdropSource(glassBackdrop)
+                    .botgramBackdropSource(glassBackdrop, scale = { backdropScale.value })
             ) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .botgramBackdropSource(blurBackdrop),
+                        .botgramBackdropSource(blurBackdrop, scale = { backdropScale.value }),
                     state = listState,
                     contentPadding = PaddingValues(
                         top = headerHeight,

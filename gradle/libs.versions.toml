@@ -12,7 +12,6 @@ composeBom = "2025.12.00"
 roomVersion = "2.8.4"
 paging = "3.3.6"
 ksp = "2.2.20-2.0.4"
-backdrop = "1.0.6"
 compose-material-icons = "1.7.8"
 foundation = "1.10.0"
 ktor = "3.3.3"
@@ -44,7 +43,6 @@ androidx-room-paging = { group = "androidx.room", name = "room-paging", version.
 androidx-paging-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref = "paging" }
 androidx-paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "paging" }
 ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktorClientOkhttp" }
-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "backdrop" }
 androidx-compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended", version.ref = "compose-material-icons" }
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation", version.ref = "foundation" }
 ktor-client-cio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }
@@ -55,6 +53,7 @@ telephoto-zoomable-image-coil = { group = "me.saket.telephoto", name = "zoomable
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

@@ -12,20 +12,17 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.heofen.botgram.utils.PerfProfilerState
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
-import androidx.compose.ui.graphics.BlendMode
+import com.heofen.liquidglass.Backdrop
+import com.heofen.liquidglass.LayerBackdrop
+import com.heofen.liquidglass.blur
+import com.heofen.liquidglass.drawLiquidGlass
+import com.heofen.liquidglass.layerBackdrop
+import com.heofen.liquidglass.lens
+import com.heofen.liquidglass.rememberLayerBackdrop
+import com.heofen.liquidglass.verticalAlphaMask
+import com.heofen.liquidglass.vibrancy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.RectangleShape
 
 typealias BotgramBackdrop = LayerBackdrop
@@ -63,9 +60,12 @@ fun rememberBotgramMonetBlurBackdrop(): BotgramBackdrop {
 }
 
 @Composable
-fun Modifier.botgramBackdropSource(backdrop: BotgramBackdrop): Modifier {
+fun Modifier.botgramBackdropSource(
+    backdrop: BotgramBackdrop,
+    scale: (() -> Float)? = null
+): Modifier {
     val glassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
-    return if (glassEnabled) layerBackdrop(backdrop) else this
+    return if (glassEnabled) layerBackdrop(backdrop, scale = scale) else this
 }
 
 /** Единый liquid-glass стиль для стеклянных панелей приложения. */
@@ -74,7 +74,9 @@ fun Modifier.botgramLiquidGlass(
     backdrop: Backdrop,
     shape: Shape,
     blurRadius: Dp = 1.dp,
-    lensEnabled: Boolean = shape is CornerBasedShape
+    lensEnabled: Boolean = shape is CornerBasedShape,
+    renderScale: (() -> Float)? = null,
+    autoBlurDownscale: Boolean = false
 ): Modifier {
     val glassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
     if (!glassEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -87,16 +89,18 @@ fun Modifier.botgramLiquidGlass(
     val surface = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)
     val shouldUseLens = lensEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-    return drawBackdrop(
+    return drawLiquidGlass(
         backdrop = backdrop,
-        shape = { shape },
+        shape = shape,
+        renderScale = renderScale,
+        autoBlurDownscale = autoBlurDownscale,
         effects = {
             vibrancy()
             blur(blurRadius.toPx())
             if (shouldUseLens) {
                 lens(
-                    refractionHeight = 12.dp.toPx(),
-                    refractionAmount = 24.dp.toPx(),
+                    refractionHeightPx = 12.dp.toPx(),
+                    refractionAmountPx = 24.dp.toPx(),
                     depthEffect = false
                 )
             }
@@ -106,12 +110,13 @@ fun Modifier.botgramLiquidGlass(
 }
 
 /**
- * Прогрессивный блюр для шапки профиля.
+ * Прогрессивный блюр для шапки профиля (с авто-даунскейлом и маской прямо внутри RenderEffect).
  */
 @Composable
 fun Modifier.botgramProgressiveBlur(
     backdrop: Backdrop,
-    blurRadius: Dp = 55.dp
+    blurRadius: Dp = 55.dp,
+    renderScale: (() -> Float)? = null
 ): Modifier {
     val glassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
     if (!glassEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -125,29 +130,14 @@ fun Modifier.botgramProgressiveBlur(
         )
     }
 
-    return this
-        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithContent {
-            drawContent()
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Black,
-                        Color.Black.copy(alpha = 0.9f),
-                        Color.Black.copy(alpha = 0.55f),
-                        Color.Black.copy(alpha = 0.1f),
-                        Color.Transparent
-                    )
-                ),
-                blendMode = BlendMode.DstIn
-            )
+    return drawLiquidGlass(
+        backdrop = backdrop,
+        shape = RectangleShape,
+        renderScale = renderScale,
+        autoBlurDownscale = true,
+        effects = {
+            blur(blurRadius.toPx())
+            verticalAlphaMask()
         }
-        .drawBackdrop(
-            backdrop = backdrop,
-            shape = { RectangleShape },
-            effects = {
-                blur(blurRadius.toPx())
-            },
-            onDrawSurface = {}
-        )
+    )
 }

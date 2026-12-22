@@ -98,6 +98,7 @@ import com.heofen.botgram.ui.theme.BotgramTheme
 import com.heofen.botgram.ui.theme.botgramBackdropSource
 import com.heofen.botgram.ui.theme.rememberBotgramBackdrop
 import com.heofen.botgram.utils.PerfProfilerState
+import com.heofen.liquidglass.rememberScrollBackdropScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -199,6 +200,11 @@ fun GroupScreen(
         }
     }
     val backdrop = rememberBotgramBackdrop()
+    val backdropScale = rememberScrollBackdropScale(
+        scrollableState = listState,
+        idleScale = 1f,
+        scrollScale = 0.5f
+    )
     val liquidGlassEnabled by PerfProfilerState.liquidGlassEnabled.collectAsState()
     val focusOverlayProgress = remember { mutableFloatStateOf(0f) }
     val context = LocalContext.current
@@ -519,7 +525,7 @@ fun GroupScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier
-                    .botgramBackdropSource(backdrop)
+                    .botgramBackdropSource(backdrop, scale = { backdropScale.value })
                     .imePadding()
                     .fillMaxSize(),
                 reverseLayout = true,
