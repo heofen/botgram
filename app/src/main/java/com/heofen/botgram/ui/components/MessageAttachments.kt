@@ -54,14 +54,13 @@ import androidx.compose.material3.Text
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,8 +82,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -964,60 +961,71 @@ private fun AnimatedGifContent(file: File) {
     )
 }
 
-/** Встраивает видео-плеер ExoPlayer прямо в сообщение. */
+/** Встраивает видео-плеер ExoPlayer из экранного пула прямо в сообщение. */
 @Composable
 private fun InlineVideoContent(
     file: File,
     autoplay: Boolean
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val fileUri = remember(file.absolutePath) { Uri.fromFile(file) }
-    val exoPlayer = remember(file.absolutePath, autoplay) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = 0f
-            playWhenReady = autoplay
-            setMediaItem(MediaItem.fromUri(fileUri))
-            prepare()
+    if (LocalInspectionMode.current) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayCircle,
+                contentDescription = "GIF",
+                tint = Color.White.copy(alpha = 0.8f),
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        return
+    }
+
+    val sharedPool = LocalInlineVideoPlayerPool.current
+    val fallbackPool = if (sharedPool == null) {
+        rememberInlineVideoPlayerPool(maxPlayers = 1)
+    } else {
+        null
+    }
+    val pool = sharedPool ?: fallbackPool!!
+    val owner = remember { Any() }
+    var assignedPlayer by remember(pool, owner) { mutableStateOf<ExoPlayer?>(null) }
+
+    DisposableEffect(pool, owner) {
+        pool.acquire(owner) { player ->
+            assignedPlayer = player
+        }
+        onDispose {
+            assignedPlayer = null
+            pool.release(owner)
         }
     }
 
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    exoPlayer.pause()
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    if (autoplay) exoPlayer.play()
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+    LaunchedEffect(pool, owner, assignedPlayer, file.absolutePath, autoplay) {
+        if (assignedPlayer != null) {
+            pool.bind(owner = owner, file = file, autoplay = autoplay)
         }
     }
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (autoplay && playbackState == Player.STATE_READY) {
-                    exoPlayer.playWhenReady = true
-                    exoPlayer.play()
-                }
-            }
+    val player = assignedPlayer
+    if (player == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayCircle,
+                contentDescription = "GIF",
+                tint = Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.size(40.dp)
+            )
         }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.stop()
-            exoPlayer.clearVideoSurface()
-            exoPlayer.clearMediaItems()
-            exoPlayer.release()
-        }
+        return
     }
 
     AndroidView(
@@ -1027,15 +1035,22 @@ private fun InlineVideoContent(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                exoPlayer.setVideoTextureView(this)
+                tag = player
+                player.setVideoTextureView(this)
             }
         },
         modifier = Modifier.fillMaxSize(),
         update = { textureView ->
-            if (textureView.tag !== exoPlayer) {
-                textureView.tag = exoPlayer
-                exoPlayer.setVideoTextureView(textureView)
+            if (textureView.tag !== player) {
+                (textureView.tag as? ExoPlayer)?.clearVideoTextureView(textureView)
+                textureView.tag = player
+                player.setVideoTextureView(textureView)
             }
+        },
+        onRelease = { textureView ->
+            val bound = textureView.tag as? ExoPlayer
+            textureView.tag = null
+            bound?.clearVideoTextureView(textureView)
         }
     )
 }

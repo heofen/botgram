@@ -1,5 +1,6 @@
 package com.heofen.botgram.ui.screens.mediaviewer
 
+import android.content.Context
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -31,6 +32,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +65,84 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+@Stable
+private class MediaViewerPlayerState(context: Context) {
+    private val appContext = context.applicationContext
+    var player by mutableStateOf<ExoPlayer?>(null)
+        private set
+    private var currentPath: String? = null
+    private var isVideoPageActive = false
+    private var resumeWhenForeground = true
+    private var isResumed = true
+
+    private fun ensurePlayer(): ExoPlayer {
+        player?.let { return it }
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        return ExoPlayer.Builder(appContext).build().apply {
+            setAudioAttributes(audioAttributes, true)
+            repeatMode = ExoPlayer.REPEAT_MODE_ONE
+        }.also { player = it }
+    }
+
+    fun bindAndPlay(file: File) {
+        val exo = ensurePlayer()
+        val path = file.absolutePath
+        val switchedToVideo = !isVideoPageActive
+        isVideoPageActive = true
+
+        if (currentPath != path) {
+            currentPath = path
+            exo.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            exo.prepare()
+            resumeWhenForeground = true
+        } else if (switchedToVideo) {
+            resumeWhenForeground = true
+        }
+
+        if (isResumed && resumeWhenForeground) {
+            exo.play()
+        } else {
+            exo.pause()
+        }
+    }
+
+    fun onNonVideoPageActive() {
+        isVideoPageActive = false
+        player?.pause()
+    }
+
+    fun onLifecyclePaused() {
+        isResumed = false
+        player?.let { exo ->
+            if (isVideoPageActive) {
+                resumeWhenForeground = exo.playWhenReady
+            }
+            exo.pause()
+        }
+    }
+
+    fun onLifecycleResumed() {
+        isResumed = true
+        if (isVideoPageActive && resumeWhenForeground) {
+            player?.play()
+        }
+    }
+
+    fun release() {
+        player?.let { exo ->
+            exo.stop()
+            exo.clearMediaItems()
+            exo.release()
+        }
+        player = null
+        currentPath = null
+        isVideoPageActive = false
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaViewerScreen(
@@ -70,7 +150,35 @@ fun MediaViewerScreen(
     onBackClick: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val playerState = remember(context.applicationContext) {
+        MediaViewerPlayerState(context)
+    }
     var currentPageIndex by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner, playerState) {
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            playerState.onLifecyclePaused()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> playerState.onLifecyclePaused()
+                Lifecycle.Event.ON_RESUME -> playerState.onLifecycleResumed()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(playerState) {
+        onDispose {
+            playerState.release()
+        }
+    }
 
     Scaffold(
         containerColor = Color.Black,
@@ -138,6 +246,7 @@ fun MediaViewerScreen(
                     MediaViewerItem(
                         message = message,
                         isActivePage = pagerState.currentPage == page,
+                        playerState = playerState,
                         onMissingMedia = { viewModel.ensureMediaLoaded(message) }
                     )
                 }
@@ -178,9 +287,10 @@ fun MediaViewerScreen(
 }
 
 @Composable
-fun MediaViewerItem(
+private fun MediaViewerItem(
     message: Message,
     isActivePage: Boolean = true,
+    playerState: MediaViewerPlayerState,
     onMissingMedia: () -> Unit = {}
 ) {
     val file = remember(message.fileLocalPath) { message.fileLocalPath?.let(::File) }
@@ -201,6 +311,11 @@ fun MediaViewerItem(
         if (fileExists && file != null) {
             when (message.type) {
                 MessageType.PHOTO -> {
+                    if (isActivePage) {
+                        LaunchedEffect(playerState, message.messageId) {
+                            playerState.onNonVideoPageActive()
+                        }
+                    }
                     ZoomableAsyncImage(
                         model = file,
                         contentDescription = "Photo",
@@ -209,88 +324,52 @@ fun MediaViewerItem(
                 }
                 MessageType.VIDEO, MessageType.ANIMATION -> {
                     val zoomableState = rememberZoomableState()
-                    ExoPlayerVideoView(
-                        file = file,
-                        isActive = isActivePage,
+                    LaunchedEffect(playerState, file.absolutePath, isActivePage) {
+                        if (isActivePage) {
+                            playerState.bindAndPlay(file)
+                        }
+                    }
+                    SharedExoPlayerVideoView(
+                        player = if (isActivePage) playerState.player else null,
                         modifier = Modifier
                             .fillMaxSize()
                             .zoomable(zoomableState)
                     )
                 }
                 else -> {
+                    if (isActivePage) {
+                        LaunchedEffect(playerState, message.messageId) {
+                            playerState.onNonVideoPageActive()
+                        }
+                    }
                     Text("Unsupported media type", color = Color.White)
                 }
             }
         } else {
+            if (isActivePage) {
+                LaunchedEffect(playerState, message.messageId) {
+                    playerState.onNonVideoPageActive()
+                }
+            }
             CircularProgressIndicator(color = Color.White)
         }
     }
 }
 
 @Composable
-fun ExoPlayerVideoView(
-    file: File,
-    isActive: Boolean = true,
+private fun SharedExoPlayerVideoView(
+    player: ExoPlayer?,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val fileUri = remember(file.absolutePath) { Uri.fromFile(file) }
-    var isResumed by remember { mutableStateOf(true) }
-
-    val exoPlayer = remember(file.absolutePath) {
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            setAudioAttributes(audioAttributes, true)
-            setMediaItem(MediaItem.fromUri(fileUri))
-            repeatMode = ExoPlayer.REPEAT_MODE_ONE
-            prepare()
-            playWhenReady = isActive
-        }
-    }
-
-    LaunchedEffect(exoPlayer, isActive, isResumed) {
-        if (isActive && isResumed) {
-            exoPlayer.play()
-        } else {
-            exoPlayer.pause()
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    isResumed = false
-                    exoPlayer.pause()
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    isResumed = true
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-            exoPlayer.release()
-        }
+    if (player == null) {
+        Box(modifier = modifier)
+        return
     }
 
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
-                player = exoPlayer
+                this.player = player
                 useController = true
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -298,8 +377,15 @@ fun ExoPlayerVideoView(
                 )
             }
         },
+        update = { playerView ->
+            if (playerView.player !== player) {
+                playerView.player = player
+            }
+        },
         onRelease = { playerView ->
-            playerView.player = null
+            if (playerView.player === player) {
+                playerView.player = null
+            }
         },
         modifier = modifier
     )

@@ -78,6 +78,7 @@ import com.heofen.botgram.ui.components.AttachmentGalleryItem
 import com.heofen.botgram.ui.components.AttachmentSheet
 import com.heofen.botgram.ui.components.ForwardChatSheet
 import com.heofen.botgram.ui.components.GroupScreenBar
+import com.heofen.botgram.ui.components.LocalInlineVideoPlayerPool
 import com.heofen.botgram.ui.components.LocalMessageHashtagClick
 import com.heofen.botgram.ui.components.MessageActionsHelper
 import com.heofen.botgram.ui.components.MessageDateDivider
@@ -91,6 +92,7 @@ import com.heofen.botgram.ui.components.MsgBubbleClusterPosition
 import com.heofen.botgram.ui.components.PinnedMessageBanner
 import com.heofen.botgram.ui.components.SelectionBottomBar
 import com.heofen.botgram.ui.components.SelectionTopBar
+import com.heofen.botgram.ui.components.rememberInlineVideoPlayerPool
 import com.heofen.botgram.ui.components.rememberVideoNotePlaybackState
 import com.heofen.botgram.ui.components.rememberVoiceMessagePlaybackState
 import androidx.compose.ui.platform.LocalConfiguration
@@ -214,6 +216,7 @@ fun GroupScreen(
     val videoNotePlaybackState = rememberVideoNotePlaybackState(
         onPlaybackStarting = { voicePlaybackState.pause() }
     )
+    val inlineVideoPlayerPool = rememberInlineVideoPlayerPool()
     SideEffect {
         voicePlaybackState.onPlaybackStarting = { videoNotePlaybackState.pause() }
     }
@@ -426,7 +429,8 @@ fun GroupScreen(
     }
 
     CompositionLocalProvider(
-        LocalMessageHashtagClick provides onHashtagClick
+        LocalMessageHashtagClick provides onHashtagClick,
+        LocalInlineVideoPlayerPool provides inlineVideoPlayerPool
     ) {
     Box(
         modifier = Modifier
